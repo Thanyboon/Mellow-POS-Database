@@ -3,3 +3,45 @@
 @media(max-width:950px){.shell{grid-template-columns:75px 1fr}.sidebar{padding:15px 9px}.brand{justify-content:center;padding:0}.brand div,.branch-select,.nav button span,.side-bottom{display:none}.nav button{text-align:center;font-size:19px;padding:12px 4px}.pos-layout{grid-template-columns:minmax(0,1fr) 310px}.stats{grid-template-columns:repeat(2,1fr)}}
 @media(max-width:680px){.shell{display:block}.sidebar{position:fixed;z-index:5;bottom:0;left:0;right:0;height:64px;padding:5px 8px;display:block}.brand,.branch-select,.side-bottom{display:none}.nav{display:flex;justify-content:space-around;gap:2px}.nav button{flex:1;padding:8px 2px;font-size:17px}.nav button span{display:block;font-size:9px}.topbar{height:58px;padding:0 14px}.topbar h1{font-size:16px}.top-actions .btn{padding:8px;font-size:12px}.content{padding:14px 12px 82px}.stats{gap:9px}.stat{padding:12px}.stat strong{font-size:20px}.pos-layout{display:flex;flex-direction:column}.cart{position:static;order:-1}.products{grid-template-columns:repeat(2,minmax(0,1fr));gap:9px}.product-photo{height:95px}.kitchen{grid-template-columns:1fr}.form-grid{grid-template-columns:1fr}.panel{padding:13px}}
 .setup{min-height:100vh;display:grid;place-items:center;padding:20px;background:linear-gradient(135deg,#f4ebdd,#e8ddcb)}.setup-card{width:min(440px,100%);background:#fffdf8;border:1px solid var(--line);border-radius:22px;padding:30px;box-shadow:var(--shadow);text-align:center}.setup-card h1{color:var(--green);letter-spacing:2px}.setup-card p{color:var(--muted);font-size:13px}.setup-card label{display:block;text-align:left;font-size:13px;margin:20px 0 6px}.setup-card input{width:100%;padding:12px;border:1px solid var(--line);border-radius:10px;margin-bottom:12px}
+
+/* รุ่น 1.1: ชุดตัวเลือกกลางและสถานะสต็อก */
+.modal-large{width:min(760px,calc(100vw - 28px));max-height:90vh;overflow:auto}
+.option-assign{margin-top:20px;padding:16px;background:#f7f5ef;border:1px solid var(--line);border-radius:16px}
+.option-assign h3,.modal h3{margin:8px 0}
+.option-checks{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin:12px 0}
+.checkline{display:flex;align-items:flex-start;gap:10px;padding:11px;background:white;border:1px solid var(--line);border-radius:12px}
+.checkline input{width:18px;height:18px;accent-color:var(--green);margin-top:2px}
+.checkline span{display:flex;flex-direction:column;gap:3px}
+.checkline small,.option-set-row small{display:block;color:var(--muted);font-size:12px;margin-top:3px}
+.option-set-list{display:grid;gap:8px;margin:12px 0}
+.option-set-row{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px;border:1px solid var(--line);border-radius:12px;background:#fff}
+.option-item-row{display:grid;grid-template-columns:minmax(0,1fr) 130px auto;gap:8px;margin:8px 0}
+.option-item-row input{min-width:0;width:100%;padding:11px;border:1px solid var(--line);border-radius:10px;background:white;color:var(--ink)}
+.stock-low{color:#b45309;font-weight:800}
+@media(max-width:650px){.option-checks{grid-template-columns:1fr}.option-set-row{align-items:flex-start;flex-direction:column}.option-item-row{grid-template-columns:minmax(0,1fr) 100px auto}}
+
+.customer-option-group{padding:14px 0;border-bottom:1px solid var(--line)}
+.option-group-title{font-weight:800;margin-bottom:8px}
+.option-group-title em{font-style:normal;color:#b45309;font-size:12px;margin-left:6px}
+.option-group-title small{font-weight:400;color:var(--muted);margin-left:6px}
+.customer-option{display:flex;align-items:center;gap:10px;padding:10px 12px;border:1px solid var(--line);border-radius:10px;margin:6px 0;background:#fff}
+.customer-option input{width:18px;height:18px;accent-color:var(--green)}
+.customer-option span{flex:1}
+.customer-option b{font-size:13px;color:var(--green)}
+
+/* MELLOW POS 1.2: cost tools and direct image uploads */
+.costing-wrap{display:grid;gap:16px}
+.cost-intro p{margin:5px 0 0}
+.cost-toolbar{align-items:center}
+.cost-table input{width:100%;min-width:90px;padding:9px;border:1px solid var(--line);border-radius:9px;background:#fff;color:var(--ink)}
+.cost-table td:first-child input{min-width:150px}
+.cost-settings{margin-top:18px}
+.cost-results{grid-template-columns:repeat(4,minmax(0,1fr))}
+.cost-results .stat strong{font-size:clamp(18px,2vw,26px)}
+.cost-note{font-size:13px;line-height:1.7}
+.upload-field{display:flex!important;flex-direction:column;gap:7px}
+.upload-field input[type=file]{width:100%;padding:10px;border:1px dashed var(--line);border-radius:10px;background:#fff;color:var(--ink)}
+.upload-field small{font-size:11px;color:var(--muted)}
+.upload-preview{width:150px;height:120px;object-fit:contain;background:#fff;border:1px solid var(--line);border-radius:12px;padding:5px}
+@media(max-width:950px){.cost-results{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:680px){.cost-results{grid-template-columns:repeat(2,minmax(0,1fr))}.cost-table{min-width:620px}}

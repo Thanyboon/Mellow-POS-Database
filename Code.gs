@@ -1,63 +1,332 @@
-/** MELLOW POS — Google Apps Script API (ภาษาไทย)
- * ใช้ Google Sheets เป็นฐานข้อมูล และ DriveApp เก็บรูป/สลิปที่อัปโหลด
- * ตั้งค่า: รัน setupMellowPOS() หนึ่งครั้ง แล้ว Deploy เป็น Web app
+/** MELLOW POS — Google Apps Script API
+ * รุ่น 1.1: ชุดตัวเลือกกลาง + ควบคุมสต็อกทุกสินค้า
+ * อัปเกรดชีตเดิมโดยไม่ลบข้อมูล: รัน upgradeMellowPOS() หนึ่งครั้ง
  */
-const CFG = { VERSION: '1.0.0', SHEETS: ['Settings','Branches','Staff','Products','Orders','OrderItems','Payments','Logs'] };
+const CFG = {
+  VERSION: '1.1.0',
+  SHEETS: ['Settings','Branches','Staff','Products','Orders','OrderItems','Payments','Logs','OptionSets']
+};
 
 function setupMellowPOS() {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   if (!ss) throw new Error('กรุณาสร้าง Apps Script จาก Google Sheets: ส่วนขยาย > Apps Script');
+  PropertiesService.getScriptProperties().setProperty('DB_ID', ss.getId());
+  upgradeMellowPOS();
+  seedMellowPOS_();
+  return 'ตั้งค่าฐานข้อมูล Mellow POS เรียบร้อย';
+}
+
+/** อัปเกรดฐานข้อมูลเดิมอย่างปลอดภัย ไม่ลบแถวหรือชีตเดิม */
+function upgradeMellowPOS() {
+  let id = PropertiesService.getScriptProperties().getProperty('DB_ID');
+  let ss = id ? SpreadsheetApp.openById(id) : SpreadsheetApp.getActiveSpreadsheet();
+  if (!ss) throw new Error('ไม่พบ Google Sheets ที่ผูกกับโปรเจกต์');
+  PropertiesService.getScriptProperties().setProperty('DB_ID', ss.getId());
+
   const headers = {
-    Settings:['key','value'], Branches:['id','name','active'], Staff:['id','name','pin','role','branchId','active'],
+    Settings:['key','value'],
+    Branches:['id','name','active'],
+    Staff:['id','name','pin','role','branchId','active'],
     Products:['id','name','category','price','cost','stock','image','active','branchId','options'],
     Orders:['id','orderNo','branchId','channel','tableName','customer','status','paymentStatus','subtotal','discount','total','note','createdAt','createdBy'],
     OrderItems:['id','orderId','productId','name','qty','price','note','options'],
-    Payments:['id','orderId','method','amount','slipUrl','status','verifiedBy','createdAt'], Logs:['id','action','detail','user','branchId','createdAt']
+    Payments:['id','orderId','method','amount','slipUrl','status','verifiedBy','createdAt'],
+    Logs:['id','action','detail','user','branchId','createdAt'],
+    OptionSets:['id','name','type','required','minSelect','maxSelect','items','active','createdAt']
   };
-  CFG.SHEETS.forEach(n => { let sh=ss.getSheetByName(n)||ss.insertSheet(n); if(sh.getLastRow()===0) sh.appendRow(headers[n]); });
-  const set = ss.getSheetByName('Settings');
-  if (set.getLastRow()===1) set.getRange(2,1,7,2).setValues([
-    ['shopName','Mellow Café'],['currency','THB'],['paymentMode','manual'],['promptPayId',''],['promptPayName',''],['promptPayQR',''],['receiptFooter','ขอบคุณที่ใช้บริการ']
-  ]);
-  const br=ss.getSheetByName('Branches'); if(br.getLastRow()===1) br.appendRow(['BR001','สาขาหลัก',true]);
-  const st=ss.getSheetByName('Staff'); if(st.getLastRow()===1) st.appendRow(['U001','เจ้าของร้าน','1234','owner','BR001',true]);
-  const p=ss.getSheetByName('Products'); if(p.getLastRow()===1) p.getRange(2,1,5,10).setValues([
-    ['P001','ลาเต้','กาแฟ',65,25,100,'',true,'*','[]'],['P002','อเมริกาโน่','กาแฟ',55,18,100,'',true,'*','[]'],['P003','มัทฉะลาเต้','ชา',75,30,100,'',true,'*','[]'],['P004','ข้าวกะเพราไก่','อาหาร',75,35,100,'',true,'*','[]'],['P005','เค้กช็อกโกแลต','ขนม',95,40,30,'',true,'*','[]']
-  ]);
-  PropertiesService.getScriptProperties().setProperty('DB_ID',ss.getId());
-  return 'ตั้งค่าฐานข้อมูล Mellow POS เรียบร้อย';
+
+  Object.keys(headers).forEach(name => {
+    let sh = ss.getSheetByName(name);
+    if (!sh) sh = ss.insertSheet(name);
+    if (sh.getLastRow() === 0) sh.appendRow(headers[name]);
+    else {
+      // เพิ่มเฉพาะคอลัมน์ใหม่ที่ยังไม่มี โดยคงข้อมูลเดิมทั้งหมด
+      const current = sh.getRange(1,1,1,sh.getLastColumn()).getValues()[0].map(String);
+      headers[name].forEach(h => {
+        if (!current.includes(h)) {
+          sh.getRange(1, sh.getLastColumn()+1).setValue(h);
+          current.push(h);
+        }
+      });
+    }
+  });
+  seedMellowPOS_();
+  return 'อัปเกรดฐานข้อมูลเป็น MELLOW POS 1.1 เรียบร้อย';
 }
-function doGet(e){
-  const q=e.parameter||{}, cb=q.callback||''; let out;
-  try { const payload=q.data?JSON.parse(Utilities.newBlob(Utilities.base64DecodeWebSafe(q.data)).getDataAsString()):{}; out=route_(q.action,payload); }
-  catch(err){ out={ok:false,error:String(err.message||err)}; }
-  const json=JSON.stringify(out);
-  if(cb && /^[\w.$]+$/.test(cb)) return ContentService.createTextOutput(cb+'('+json+');').setMimeType(ContentService.MimeType.JAVASCRIPT);
+
+function seedMellowPOS_() {
+  const ss = db_();
+  const set = ss.getSheetByName('Settings');
+  if (set.getLastRow() === 1) set.getRange(2,1,7,2).setValues([
+    ['shopName','Mellow Café'],['currency','THB'],['paymentMode','manual'],
+    ['promptPayId',''],['promptPayName',''],['promptPayQR',''],['receiptFooter','ขอบคุณที่ใช้บริการ']
+  ]);
+  const br = ss.getSheetByName('Branches');
+  if (br.getLastRow() === 1) br.appendRow(['BR001','สาขาหลัก',true]);
+  const st = ss.getSheetByName('Staff');
+  if (st.getLastRow() === 1) st.appendRow(['U001','เจ้าของร้าน','1234','owner','BR001',true]);
+  const p = ss.getSheetByName('Products');
+  if (p.getLastRow() === 1) p.getRange(2,1,5,10).setValues([
+    ['P001','ลาเต้','กาแฟ',65,25,100,'',true,'*','[]'],
+    ['P002','อเมริกาโน่','กาแฟ',55,18,100,'',true,'*','[]'],
+    ['P003','มัทฉะลาเต้','ชา',75,30,100,'',true,'*','[]'],
+    ['P004','ข้าวกะเพราไก่','อาหาร',75,35,100,'',true,'*','[]'],
+    ['P005','เค้กช็อกโกแลต','ขนม',95,40,30,'',true,'*','[]']
+  ]);
+}
+
+function doPost(e) {
+  let body={};
+  try {
+    body=JSON.parse((e.postData&&e.postData.contents)||'{}');
+    if(body.action==='imageUploadDirect') {
+      const result=saveImageDirect_(body.payload||{});
+      CacheService.getScriptCache().put('mellow_image_status_'+String(body.payload.uploadId),JSON.stringify(result),21600);
+      return ContentService.createTextOutput(JSON.stringify({ok:true})).setMimeType(ContentService.MimeType.JSON);
+    }
+    throw new Error('ไม่พบคำสั่ง POST');
+  } catch(err) {
+    const id=body&&body.payload&&body.payload.uploadId;
+    if(id) CacheService.getScriptCache().put('mellow_image_status_'+String(id),JSON.stringify({ok:false,error:String(err.message||err)}),21600);
+    return ContentService.createTextOutput(JSON.stringify({ok:false,error:String(err.message||err)})).setMimeType(ContentService.MimeType.JSON);
+  }
+}
+
+function doGet(e) {
+  const q = e.parameter || {}, cb = q.callback || '';
+  let out;
+  try {
+    const payload = q.data ? JSON.parse(Utilities.newBlob(Utilities.base64DecodeWebSafe(q.data)).getDataAsString()) : {};
+    out = route_(q.action, payload);
+  } catch(err) { out = {ok:false,error:String(err.message || err)}; }
+  const json = JSON.stringify(out);
+  if (cb && /^[\w.$]+$/.test(cb))
+    return ContentService.createTextOutput(cb+'('+json+');').setMimeType(ContentService.MimeType.JAVASCRIPT);
   return ContentService.createTextOutput(json).setMimeType(ContentService.MimeType.JSON);
 }
-function route_(action,p){
-  if(action==='bootstrap') return bootstrap_(p);
-  if(action==='saveOrder') return saveOrder_(p);
-  if(action==='orderStatus') return orderStatus_(p);
-  if(action==='saveProduct') return saveProduct_(p);
-  if(action==='deleteProduct') return deleteProduct_(p);
-  if(action==='saveSettings') return saveSettings_(p);
-  if(action==='addBranch') return addBranch_(p);
-  if(action==='addStaff') return addStaff_(p);
-  if(action==='verifyPayment') return verifyPayment_(p);
+
+function route_(action,p) {
+  if (action==='bootstrap') return bootstrap_(p);
+  if (action==='saveOrder') return saveOrder_(p);
+  if (action==='orderStatus') return orderStatus_(p);
+  if (action==='saveProduct') return saveProduct_(p);
+  if (action==='deleteProduct') return deleteProduct_(p);
+  if (action==='saveSettings') return saveSettings_(p);
+  if (action==='addBranch') return addBranch_(p);
+  if (action==='addStaff') return addStaff_(p);
+  if (action==='verifyPayment') return verifyPayment_(p);
+  if (action==='saveOptionSet') return saveOptionSet_(p);
+  if (action==='deleteOptionSet') return deleteOptionSet_(p);
+  if (action==='imageUploadStatus') return imageUploadStatus_(p);
+  if (action==='imageUploadStart') return imageUploadStart_(p);
+  if (action==='imageUploadChunk') return imageUploadChunk_(p);
+  if (action==='imageUploadFinish') return imageUploadFinish_(p);
   throw new Error('ไม่พบคำสั่งที่ร้องขอ');
 }
-function db_(){const id=PropertiesService.getScriptProperties().getProperty('DB_ID');if(!id)throw new Error('ยังไม่ได้ตั้งค่าระบบ กรุณารัน setupMellowPOS()');return SpreadsheetApp.openById(id);}
-function rows_(name){const a=db_().getSheetByName(name).getDataRange().getValues();if(a.length<2)return[];const h=a.shift();return a.filter(r=>r[0]!==''&&r[0]!=null).map(r=>Object.fromEntries(h.map((k,i)=>[k,r[i]])));}
-function append_(name,obj){const sh=db_().getSheetByName(name),h=sh.getRange(1,1,1,sh.getLastColumn()).getValues()[0];sh.appendRow(h.map(k=>obj[k]===undefined?'':obj[k]));}
-function update_(name,id,obj){const sh=db_().getSheetByName(name),v=sh.getDataRange().getValues(),h=v[0],ix=h.indexOf('id');for(let r=1;r<v.length;r++)if(String(v[r][ix])===String(id)){h.forEach((k,c)=>{if(obj[k]!==undefined)sh.getRange(r+1,c+1).setValue(obj[k]);});return true;}return false;}
+
+function db_() {
+  const id = PropertiesService.getScriptProperties().getProperty('DB_ID');
+  if (!id) throw new Error('ยังไม่ได้ตั้งค่าระบบ กรุณารัน setupMellowPOS() หรือ upgradeMellowPOS()');
+  return SpreadsheetApp.openById(id);
+}
+function rows_(name) {
+  const sh=db_().getSheetByName(name);
+  if (!sh || sh.getLastRow()<2) return [];
+  const a=sh.getDataRange().getValues(), h=a.shift();
+  return a.filter(r=>r[0]!=='' && r[0]!=null).map(r=>Object.fromEntries(h.map((k,i)=>[k,r[i]])));
+}
+function append_(name,obj) {
+  const sh=db_().getSheetByName(name), h=sh.getRange(1,1,1,sh.getLastColumn()).getValues()[0];
+  sh.appendRow(h.map(k=>obj[k]===undefined?'':obj[k]));
+}
+function update_(name,id,obj) {
+  const sh=db_().getSheetByName(name), v=sh.getDataRange().getValues(), h=v[0], ix=h.indexOf('id');
+  for(let r=1;r<v.length;r++) if(String(v[r][ix])===String(id)) {
+    h.forEach((k,c)=>{if(obj[k]!==undefined) sh.getRange(r+1,c+1).setValue(obj[k]);});
+    return true;
+  }
+  return false;
+}
 function settings_(){return Object.fromEntries(rows_('Settings').map(x=>[x.key,x.value]));}
-function bootstrap_(p){const branch=p.branchId||'BR001';return{ok:true,version:CFG.VERSION,settings:settings_(),branches:rows_('Branches').filter(x=>x.active!==false),staff:rows_('Staff').filter(x=>x.active!==false).map(({pin,...x})=>x),products:rows_('Products').filter(x=>x.active!==false&&(x.branchId==='*'||x.branchId===branch)),orders:rows_('Orders').filter(x=>x.branchId===branch).slice(-100).reverse(),items:rows_('OrderItems'),payments:rows_('Payments')};}
-function saveOrder_(p){const lock=LockService.getScriptLock();lock.waitLock(10000);try{const id='O'+Date.now(),no='A'+String(Date.now()).slice(-5),items=p.items||[];if(!items.length)throw new Error('กรุณาเลือกสินค้า');const subtotal=items.reduce((s,x)=>s+(Number(x.price)||0)*(Number(x.qty)||0),0),discount=Math.max(0,Number(p.discount)||0),total=Math.max(0,subtotal-discount);const order={id,orderNo:no,branchId:p.branchId||'BR001',channel:p.channel||'หน้าร้าน',tableName:p.tableName||'',customer:p.customer||'',status:'รอรับออเดอร์',paymentStatus:p.paymentMode==='none'?'ไม่ต้องชำระ':'รอชำระ',subtotal,discount,total,note:p.note||'',createdAt:new Date(),createdBy:p.createdBy||'พนักงาน'};append_('Orders',order);items.forEach(x=>append_('OrderItems',{id:Utilities.getUuid(),orderId:id,productId:x.productId||'',name:x.name,qty:Number(x.qty)||1,price:Number(x.price)||0,note:x.note||'',options:JSON.stringify(x.options||[])}));if(p.paymentMode==='none')append_('Payments',{id:Utilities.getUuid(),orderId:id,method:'ไม่ต้องชำระ',amount:total,slipUrl:'',status:'ยืนยันแล้ว',verifiedBy:'ระบบ',createdAt:new Date()});return{ok:true,id,orderNo:no,total};}finally{lock.releaseLock();}}
-function orderStatus_(p){if(!p.id||!p.status)throw new Error('ข้อมูลสถานะไม่ครบ');update_('Orders',p.id,{status:p.status});return{ok:true};}
-function saveProduct_(p){if(!p.name)throw new Error('กรุณาระบุชื่อสินค้า');const id=p.id||'P'+Utilities.getUuid().slice(0,8);const obj={id,name:p.name,category:p.category||'ทั่วไป',price:Number(p.price)||0,cost:Number(p.cost)||0,stock:Number(p.stock)||0,image:p.image||'',active:true,branchId:p.branchId||'*',options:JSON.stringify(p.options||[])};if(p.id)update_('Products',id,obj);else append_('Products',obj);return{ok:true,id};}
+
+function bootstrap_(p) {
+  const branch=p.branchId||'BR001';
+  return {
+    ok:true,version:CFG.VERSION,settings:settings_(),
+    branches:rows_('Branches').filter(x=>x.active!==false),
+    staff:rows_('Staff').filter(x=>x.active!==false).map(({pin,...x})=>x),
+    products:rows_('Products').filter(x=>x.active!==false&&(x.branchId==='*'||x.branchId===branch)),
+    orders:rows_('Orders').filter(x=>x.branchId===branch).slice(-100).reverse(),
+    items:rows_('OrderItems'),payments:rows_('Payments'),
+    optionSets:rows_('OptionSets').filter(x=>x.active!==false).map(x=>({...x,items:parseJson_(x.items,[])}))
+  };
+}
+function parseJson_(s, fallback) { try { return typeof s==='string' ? JSON.parse(s||'null')||fallback : s||fallback; } catch(e) { return fallback; } }
+
+function saveProduct_(p) {
+  if(!String(p.name||'').trim()) throw new Error('กรุณาระบุชื่อสินค้า');
+  const price=Number(p.price), cost=Number(p.cost), stock=Number(p.stock);
+  if(!Number.isFinite(price)||price<0) throw new Error('ราคาขายไม่ถูกต้อง');
+  if(!Number.isFinite(cost)||cost<0) throw new Error('ต้นทุนไม่ถูกต้อง');
+  if(!Number.isInteger(stock)||stock<0) throw new Error('สต็อกต้องเป็นจำนวนเต็มตั้งแต่ 0 ขึ้นไป');
+  const optionSetIds=(p.optionSetIds||[]).map(String);
+  const valid=new Set(rows_('OptionSets').filter(x=>x.active!==false).map(x=>String(x.id)));
+  optionSetIds.forEach(id=>{if(!valid.has(id)) throw new Error('พบชุดตัวเลือกที่ไม่มีอยู่ กรุณาโหลดหน้าใหม่');});
+  const id=p.id||'P'+Utilities.getUuid().slice(0,8);
+  const obj={id,name:String(p.name).trim(),category:String(p.category||'ทั่วไป').trim(),price,cost,stock,
+    image:p.image||'',active:true,branchId:p.branchId||'*',options:JSON.stringify(optionSetIds)};
+  if(p.id) { if(!update_('Products',id,obj)) throw new Error('ไม่พบสินค้าเดิม'); }
+  else append_('Products',obj);
+  return {ok:true,id};
+}
 function deleteProduct_(p){update_('Products',p.id,{active:false});return{ok:true};}
-function saveSettings_(p){const sh=db_().getSheetByName('Settings'),v=sh.getDataRange().getValues();Object.keys(p).forEach(k=>{let found=false;for(let i=1;i<v.length;i++)if(v[i][0]===k){sh.getRange(i+1,2).setValue(p[k]);found=true;break;}if(!found)sh.appendRow([k,p[k]]);});return{ok:true};}
+
+function saveOptionSet_(p) {
+  const name=String(p.name||'').trim();
+  if(!name) throw new Error('กรุณาตั้งชื่อชุดตัวเลือก');
+  const items=(p.items||[]).map(x=>({name:String(x.name||'').trim(),price:Number(x.price)||0}))
+    .filter(x=>x.name);
+  if(items.length<1) throw new Error('เพิ่มตัวเลือกอย่างน้อย 1 รายการ');
+  if(items.some(x=>x.price<0||!Number.isFinite(x.price))) throw new Error('ราคาตัวเลือกไม่ถูกต้อง');
+  const type=p.type==='multiple'?'multiple':'single';
+  const min=Math.max(0,Number(p.minSelect)||0), max=Math.max(1,Number(p.maxSelect)||1);
+  if(min>max || max>items.length) throw new Error('จำนวนขั้นต่ำ/สูงสุดไม่ถูกต้อง');
+  const id=p.id||'OS'+Utilities.getUuid().slice(0,8);
+  const obj={id,name,type,required:!!p.required,minSelect:min,maxSelect:type==='single'?1:max,
+    items:JSON.stringify(items),active:true,createdAt:new Date()};
+  if(p.id) { if(!update_('OptionSets',id,obj)) throw new Error('ไม่พบชุดตัวเลือกเดิม'); }
+  else append_('OptionSets',obj);
+  return {ok:true,id};
+}
+function deleteOptionSet_(p) {
+  const id=String(p.id||'');
+  const used=rows_('Products').some(x=>parseJson_(x.options,[]).includes(id));
+  if(used) throw new Error('ชุดตัวเลือกนี้ถูกใช้งานกับสินค้าอยู่ กรุณาถอดออกจากสินค้าก่อนลบ');
+  update_('OptionSets',id,{active:false});
+  return {ok:true};
+}
+
+function saveOrder_(p) {
+  const lock=LockService.getScriptLock(); lock.waitLock(10000);
+  try {
+    const items=p.items||[];
+    if(!items.length) throw new Error('กรุณาเลือกสินค้า');
+    const products=rows_('Products');
+    // ตรวจสต็อกก่อนบันทึกทุกบรรทัด ป้องกันขายเกินจำนวนคงเหลือ
+    const need={};
+    items.forEach(x=>{need[x.productId]=(need[x.productId]||0)+(Number(x.qty)||0);});
+    Object.keys(need).forEach(id=>{
+      const product=products.find(x=>String(x.id)===String(id)&&x.active!==false);
+      if(!product) throw new Error('ไม่พบสินค้าบางรายการ');
+      if(!Number.isInteger(need[id])||need[id]<1) throw new Error('จำนวนสินค้าไม่ถูกต้อง');
+      if(Number(product.stock)<need[id]) throw new Error('สต็อกสินค้า "'+product.name+'" ไม่เพียงพอ (เหลือ '+product.stock+')');
+    });
+    const id='O'+Date.now()+Utilities.getUuid().slice(0,4);
+    const no='A'+String(Date.now()).slice(-5);
+    const subtotal=items.reduce((s,x)=>s+(Number(x.price)||0)*(Number(x.qty)||0),0);
+    const discount=Math.max(0,Number(p.discount)||0), total=Math.max(0,subtotal-discount);
+    const order={id,orderNo:no,branchId:p.branchId||'BR001',channel:p.channel||'หน้าร้าน',
+      tableName:p.tableName||'',customer:p.customer||'',status:'รอรับออเดอร์',
+      paymentStatus:p.paymentMode==='none'?'ไม่ต้องชำระ':'รอชำระ',
+      subtotal,discount,total,note:p.note||'',createdAt:new Date(),createdBy:p.createdBy||'พนักงาน'};
+    append_('Orders',order);
+    items.forEach(x=>{
+      append_('OrderItems',{id:Utilities.getUuid(),orderId:id,productId:x.productId||'',name:x.name,
+        qty:Number(x.qty)||1,price:Number(x.price)||0,note:x.note||'',options:JSON.stringify(x.options||[])});
+      const prod=products.find(z=>String(z.id)===String(x.productId));
+      if(prod) update_('Products',prod.id,{stock:Number(prod.stock)-Number(x.qty)});
+    });
+    if(p.paymentMode==='none') append_('Payments',{id:Utilities.getUuid(),orderId:id,method:'ไม่ต้องชำระ',
+      amount:total,slipUrl:'',status:'ยืนยันแล้ว',verifiedBy:'ระบบ',createdAt:new Date()});
+    return{ok:true,id,orderNo:no,total};
+  } finally { lock.releaseLock(); }
+}
+function orderStatus_(p){if(!p.id||!p.status)throw new Error('ข้อมูลสถานะไม่ครบ');update_('Orders',p.id,{status:p.status});return{ok:true};}
+function saveSettings_(p) {
+  const sh=db_().getSheetByName('Settings'),v=sh.getDataRange().getValues();
+  Object.keys(p).forEach(k=>{let found=false;for(let i=1;i<v.length;i++)if(v[i][0]===k){sh.getRange(i+1,2).setValue(p[k]);found=true;break;}if(!found)sh.appendRow([k,p[k]]);});
+  return{ok:true};
+}
 function addBranch_(p){if(!p.name)throw new Error('กรุณาระบุชื่อสาขา');const id='BR'+Date.now().toString().slice(-6);append_('Branches',{id,name:p.name,active:true});return{ok:true,id};}
 function addStaff_(p){if(!p.name||!p.pin)throw new Error('กรุณากรอกชื่อและ PIN');const id='U'+Date.now().toString().slice(-6);append_('Staff',{id,name:p.name,pin:String(p.pin),role:p.role||'cashier',branchId:p.branchId||'BR001',active:true});return{ok:true,id};}
 function verifyPayment_(p){const pay=rows_('Payments').find(x=>x.orderId===p.orderId);if(pay)update_('Payments',pay.id,{status:'ยืนยันแล้ว',verifiedBy:p.verifiedBy||'ผู้จัดการ'});else append_('Payments',{id:Utilities.getUuid(),orderId:p.orderId,method:p.method||'พร้อมเพย์',amount:Number(p.amount)||0,slipUrl:p.slipUrl||'',status:'ยืนยันแล้ว',verifiedBy:p.verifiedBy||'ผู้จัดการ',createdAt:new Date()});update_('Orders',p.orderId,{paymentStatus:'ชำระแล้ว'});return{ok:true};}
+
+
+/** เริ่มอัปโหลดรูปภาพแบบแบ่งชิ้น เพื่อไม่ให้ URL JSONP ยาวเกินไป */
+function imageUploadStart_(p) {
+  const name=String(p.name||'image').replace(/[^\wก-๙.-]/g,'_').slice(0,90);
+  const mime=String(p.mimeType||'image/jpeg');
+  if(!/^image\/(jpeg|png|webp)$/.test(mime)) throw new Error('รองรับเฉพาะรูป JPG, PNG หรือ WEBP');
+  const id='UP'+Utilities.getUuid().replace(/-/g,'');
+  const meta={name,mime,purpose:p.purpose==='promptPayQR'?'promptPayQR':'product',productId:String(p.productId||'')};
+  CacheService.getScriptCache().put('mellow_upload_meta_'+id,JSON.stringify(meta),21600);
+  return {ok:true,uploadId:id};
+}
+function imageUploadChunk_(p) {
+  const id=String(p.uploadId||''), index=Number(p.index), chunk=String(p.chunk||'');
+  if(!/^UP[A-Fa-f0-9]+$/.test(id)||!Number.isInteger(index)||index<0) throw new Error('ข้อมูลอัปโหลดไม่ถูกต้อง');
+  if(!chunk||chunk.length>40000) throw new Error('ขนาดข้อมูลรูปภาพแต่ละส่วนไม่ถูกต้อง');
+  const cache=CacheService.getScriptCache();
+  if(!cache.get('mellow_upload_meta_'+id)) throw new Error('หมดเวลาอัปโหลด กรุณาเลือกรูปใหม่');
+  cache.put('mellow_upload_'+id+'_'+index,chunk,21600);
+  return {ok:true,index};
+}
+function imageUploadFinish_(p) {
+  const id=String(p.uploadId||''), count=Number(p.count);
+  if(!/^UP[A-Fa-f0-9]+$/.test(id)||!Number.isInteger(count)||count<1||count>80) throw new Error('ข้อมูลอัปโหลดไม่ครบ');
+  const cache=CacheService.getScriptCache(), metaRaw=cache.get('mellow_upload_meta_'+id);
+  if(!metaRaw) throw new Error('หมดเวลาอัปโหลด กรุณาเลือกรูปใหม่');
+  const meta=JSON.parse(metaRaw), chunks=[];
+  for(let i=0;i<count;i++){
+    const part=cache.get('mellow_upload_'+id+'_'+i);
+    if(part===null) throw new Error('อัปโหลดรูปไม่ครบ กรุณาลองใหม่');
+    chunks.push(part);
+  }
+  const bytes=Utilities.base64Decode(chunks.join(''));
+  if(bytes.length>2500000) throw new Error('รูปภาพมีขนาดใหญ่เกิน 2.5 MB');
+  const blob=Utilities.newBlob(bytes,meta.mime,meta.name);
+  const file=DriveApp.createFile(blob);
+  file.setSharing(DriveApp.Access.ANYONE_WITH_LINK,DriveApp.Permission.VIEW);
+  const fileId=file.getId();
+  const url='https://drive.google.com/thumbnail?id='+fileId+'&sz=w1600';
+  if(meta.purpose==='promptPayQR'){
+    const sh=db_().getSheetByName('Settings');
+    const vals=sh.getDataRange().getValues();
+    let found=false;
+    for(let r=1;r<vals.length;r++) if(vals[r][0]==='promptPayQR'){sh.getRange(r+1,2).setValue(url);found=true;break;}
+    if(!found) sh.appendRow(['promptPayQR',url]);
+  }
+  // ล้างชิ้นข้อมูลชั่วคราว
+  cache.remove('mellow_upload_meta_'+id);
+  for(let i=0;i<count;i++) cache.remove('mellow_upload_'+id+'_'+i);
+  return {ok:true,url,fileId,purpose:meta.purpose};
+}
+
+
+/** อัปโหลดภาพด้วย POST body เพื่อหลีกเลี่ยงข้อจำกัดความยาว URL */
+function saveImageDirect_(p) {
+  const id=String(p.uploadId||'');
+  if(!/^IMG[A-Za-z0-9_-]{8,80}$/.test(id)) throw new Error('รหัสอัปโหลดไม่ถูกต้อง');
+  const mime=String(p.mimeType||'');
+  if(!/^image\/(jpeg|png|webp)$/.test(mime)) throw new Error('รองรับเฉพาะ JPG, PNG หรือ WEBP');
+  const base64=String(p.base64||'');
+  if(!base64||base64.length>3400000) throw new Error('รูปภาพมีขนาดใหญ่เกิน 2.5 MB');
+  const bytes=Utilities.base64Decode(base64);
+  if(bytes.length>2500000) throw new Error('รูปภาพมีขนาดใหญ่เกิน 2.5 MB');
+  const name=String(p.name||'mellow-image').replace(/[^\wก-๙.-]/g,'_').slice(0,90);
+  const file=DriveApp.createFile(Utilities.newBlob(bytes,mime,name));
+  file.setSharing(DriveApp.Access.ANYONE_WITH_LINK,DriveApp.Permission.VIEW);
+  const url='https://drive.google.com/thumbnail?id='+file.getId()+'&sz=w1600';
+  if(p.purpose==='promptPayQR') {
+    const sh=db_().getSheetByName('Settings'), vals=sh.getDataRange().getValues();
+    let found=false;
+    for(let r=1;r<vals.length;r++) if(vals[r][0]==='promptPayQR'){sh.getRange(r+1,2).setValue(url);found=true;break;}
+    if(!found) sh.appendRow(['promptPayQR',url]);
+  }
+  return {ok:true,url,fileId:file.getId(),purpose:p.purpose||'product'};
+}
+function imageUploadStatus_(p) {
+  const id=String(p.uploadId||'');
+  const raw=CacheService.getScriptCache().get('mellow_image_status_'+id);
+  return raw?JSON.parse(raw):{ok:true,pending:true};
+}
