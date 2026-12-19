@@ -3,7 +3,7 @@
  * อัปเกรดชีตเดิมโดยไม่ลบข้อมูล: รัน upgradeMellowPOS() หนึ่งครั้ง
  */
 const CFG = {
-  VERSION: '1.1.0',
+  VERSION: '1.3.0',
   SHEETS: ['Settings','Branches','Staff','Products','Orders','OrderItems','Payments','Logs','OptionSets']
 };
 
@@ -156,10 +156,18 @@ function bootstrap_(p) {
     branches:rows_('Branches').filter(x=>x.active!==false),
     staff:rows_('Staff').filter(x=>x.active!==false).map(({pin,...x})=>x),
     products:rows_('Products').filter(x=>x.active!==false&&(x.branchId==='*'||x.branchId===branch)),
-    orders:rows_('Orders').filter(x=>x.branchId===branch).slice(-100).reverse(),
-    items:rows_('OrderItems'),payments:rows_('Payments'),
+    // อ่านเฉพาะ 100 ออเดอร์ล่าสุด ไม่ดึงประวัติรายการสินค้า/การชำระทั้งหมดทุกครั้ง
+    orders:lastRows_('Orders',100).filter(x=>x.branchId===branch).reverse(),
     optionSets:rows_('OptionSets').filter(x=>x.active!==false).map(x=>({...x,items:parseJson_(x.items,[])}))
   };
+}
+function lastRows_(name,limit) {
+  const sh=db_().getSheetByName(name);
+  if(!sh||sh.getLastRow()<2)return [];
+  const last=sh.getLastRow(), start=Math.max(2,last-limit+1);
+  const values=sh.getRange(start,1,last-start+1,sh.getLastColumn()).getValues();
+  const headers=sh.getRange(1,1,1,sh.getLastColumn()).getValues()[0];
+  return values.filter(r=>r[0]!==''&&r[0]!=null).map(r=>Object.fromEntries(headers.map((h,i)=>[h,r[i]])));
 }
 function parseJson_(s, fallback) { try { return typeof s==='string' ? JSON.parse(s||'null')||fallback : s||fallback; } catch(e) { return fallback; } }
 
