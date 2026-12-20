@@ -79,3 +79,13 @@
 @media(max-width:950px) and (min-width:681px){
   .nav button[data-page="costing"] span{display:inline!important}
 }
+
+/* MELLOW POS 1.5 — payment and slip review */
+.payment-total{display:flex;align-items:center;justify-content:space-between;padding:16px 18px;background:#edf5ef;border-radius:14px;margin:14px 0;color:var(--ink)}
+.payment-total strong{font-size:30px;color:var(--green)}
+.payment-qr-wrap{display:grid;justify-items:center;gap:8px;padding:14px;border:1px solid var(--line);border-radius:14px;margin:12px auto;max-width:300px;background:#fff}
+.payment-qr-wrap img{width:min(100%,240px);height:auto;object-fit:contain}
+.payment-qr-wrap p{margin:0;font-weight:700}
+.payment-modal .upload-field{margin-top:14px}
+.payment-modal .modal-actions{display:flex;justify-content:flex-end;gap:10px;margin-top:18px}
+.payment-modal button:disabled{opacity:.5;cursor:not-allowed}

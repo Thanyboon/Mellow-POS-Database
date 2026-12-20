@@ -3,7 +3,7 @@
  * อัปเกรดชีตเดิมโดยไม่ลบข้อมูล: รัน upgradeMellowPOS() หนึ่งครั้ง
  */
 const CFG = {
-  VERSION: '1.4.0',
+  VERSION: '1.5.0',
   SHEETS: ['Settings','Branches','Staff','Products','Orders','OrderItems','Payments','Logs','OptionSets','CostRecipes']
 };
 
@@ -28,7 +28,7 @@ function upgradeMellowPOS() {
     Branches:['id','name','active'],
     Staff:['id','name','pin','role','branchId','active'],
     Products:['id','name','category','price','cost','stock','image','active','branchId','options'],
-    Orders:['id','orderNo','branchId','channel','tableName','customer','status','paymentStatus','subtotal','discount','total','note','createdAt','createdBy'],
+    Orders:['id','orderNo','branchId','channel','tableName','customer','status','paymentStatus','subtotal','discount','total','note','createdAt','createdBy','slipUrl'],
     OrderItems:['id','orderId','productId','name','qty','price','note','options'],
     Payments:['id','orderId','method','amount','slipUrl','status','verifiedBy','createdAt'],
     Logs:['id','action','detail','user','branchId','createdAt'],
@@ -118,6 +118,7 @@ function route_(action,p) {
   if (action==='addBranch') return addBranch_(p);
   if (action==='addStaff') return addStaff_(p);
   if (action==='verifyPayment') return verifyPayment_(p);
+  if (action==='submitPaymentSlip') return submitPaymentSlip_(p);
   if (action==='saveOptionSet') return saveOptionSet_(p);
   if (action==='deleteOptionSet') return deleteOptionSet_(p);
   if (action==='imageUploadStatus') return imageUploadStatus_(p);
@@ -261,7 +262,28 @@ function saveSettings_(p) {
 }
 function addBranch_(p){if(!p.name)throw new Error('กรุณาระบุชื่อสาขา');const id='BR'+Date.now().toString().slice(-6);append_('Branches',{id,name:p.name,active:true});return{ok:true,id};}
 function addStaff_(p){if(!p.name||!p.pin)throw new Error('กรุณากรอกชื่อและ PIN');const id='U'+Date.now().toString().slice(-6);append_('Staff',{id,name:p.name,pin:String(p.pin),role:p.role||'cashier',branchId:p.branchId||'BR001',active:true});return{ok:true,id};}
-function verifyPayment_(p){const pay=rows_('Payments').find(x=>x.orderId===p.orderId);if(pay)update_('Payments',pay.id,{status:'ยืนยันแล้ว',verifiedBy:p.verifiedBy||'ผู้จัดการ'});else append_('Payments',{id:Utilities.getUuid(),orderId:p.orderId,method:p.method||'พร้อมเพย์',amount:Number(p.amount)||0,slipUrl:p.slipUrl||'',status:'ยืนยันแล้ว',verifiedBy:p.verifiedBy||'ผู้จัดการ',createdAt:new Date()});update_('Orders',p.orderId,{paymentStatus:'ชำระแล้ว'});return{ok:true};}
+function submitPaymentSlip_(p){
+  const order=rows_('Orders').find(x=>String(x.id)===String(p.orderId));
+  if(!order)throw new Error('ไม่พบออเดอร์');
+  if(order.paymentStatus==='ชำระแล้ว')throw new Error('ออเดอร์นี้ชำระเงินแล้ว');
+  const url=String(p.slipUrl||'');
+  if(!/^https:\/\/drive\.google\.com\//.test(url))throw new Error('ไม่พบไฟล์สลิปที่อัปโหลด');
+  const old=rows_('Payments').find(x=>String(x.orderId)===String(p.orderId));
+  if(old) update_('Payments',old.id,{method:'พร้อมเพย์',amount:Number(order.total)||0,slipUrl:url,status:'รอตรวจสอบ',createdAt:new Date()});
+  else append_('Payments',{id:Utilities.getUuid(),orderId:order.id,method:'พร้อมเพย์',amount:Number(order.total)||0,slipUrl:url,status:'รอตรวจสอบ',verifiedBy:'',createdAt:new Date()});
+  update_('Orders',order.id,{paymentStatus:'รอตรวจสอบ',slipUrl:url});
+  return{ok:true};
+}
+function verifyPayment_(p){
+  const order=rows_('Orders').find(x=>String(x.id)===String(p.orderId));
+  if(!order)throw new Error('ไม่พบออเดอร์');
+  const pay=rows_('Payments').find(x=>String(x.orderId)===String(p.orderId));
+  if(!pay||!pay.slipUrl)throw new Error('ยังไม่มีสลิปแนบ กรุณาแนบสลิปก่อนยืนยัน');
+  if(pay.status==='ยืนยันแล้ว')return{ok:true,alreadyVerified:true};
+  update_('Payments',pay.id,{status:'ยืนยันแล้ว',verifiedBy:p.verifiedBy||'ผู้จัดการ',verifiedAt:new Date()});
+  update_('Orders',p.orderId,{paymentStatus:'ชำระแล้ว'});
+  return{ok:true};
+}
 
 
 /** เริ่มอัปโหลดรูปภาพแบบแบ่งชิ้น เพื่อไม่ให้ URL JSONP ยาวเกินไป */
