@@ -2,8 +2,17 @@
  * รุ่น 1.1: ชุดตัวเลือกกลาง + ควบคุมสต็อกทุกสินค้า
  * อัปเกรดชีตเดิมโดยไม่ลบข้อมูล: รัน upgradeMellowPOS() หนึ่งครั้ง
  */
+/** เรียกจาก Apps Script Editor หนึ่งครั้งเพื่อขอสิทธิ์ Google Drive ใหม่
+ * ไม่สร้างไฟล์และไม่แก้ไขข้อมูลร้าน ใช้ตรวจว่าบัญชีผู้ Deploy เข้าถึง Drive ได้
+ */
+function authorizeDriveAccess() {
+  const folder = DriveApp.getRootFolder();
+  const folderName = folder.getName();
+  return 'อนุญาต Google Drive แล้ว บัญชีนี้เข้าถึงโฟลเดอร์หลักได้: ' + folderName;
+}
+
 const CFG = {
-  VERSION: '2.2.0',
+  VERSION: '2.3.0',
   SHEETS: ['Settings','Branches','Staff','Products','Orders','OrderItems','Payments','Logs','OptionSets','CostRecipes','TableQRs']
 };
 
