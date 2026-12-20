@@ -2,7 +2,7 @@
 const $=s=>document.querySelector(s);const money=n=>'฿'+Number(n||0).toLocaleString('th-TH',{maximumFractionDigits:2});
 let cachedData={};
 try{cachedData=JSON.parse(localStorage.getItem('mellow_data_cache')||'{}')||{};}catch(_){}
-const state={api:localStorage.getItem('mellow_api')||'',branch:localStorage.getItem('mellow_branch')||'BR001',user:localStorage.getItem('mellow_user')||'เจ้าของร้าน',role:localStorage.getItem('mellow_role')||'owner',page:localStorage.getItem('mellow_page')||'pos',data:{products:[],orders:[],branches:[],settings:{},optionSets:[],tableQRs:[],...cachedData},cart:[],category:'ทั้งหมด',search:'',refresh:null,hasLoaded:!!cachedData.products,loading:false,lastDataSignature:'',knownOrderIds:null};
+const state={api:localStorage.getItem('mellow_api')||'',branch:localStorage.getItem('mellow_branch')||'BR001',user:localStorage.getItem('mellow_user')||'เจ้าของร้าน',role:localStorage.getItem('mellow_role')||'owner',page:localStorage.getItem('mellow_page')||'pos',data:{products:[],orders:[],branches:[],settings:{},optionSets:[],tableQRs:[],...cachedData},cart:[],category:'ทั้งหมด',search:'',refresh:null,hasLoaded:!!cachedData.products,loading:false,lastDataSignature:'',knownOrderIds:null,uiBusy:0,pendingRender:false};
 const nav=[['pos','▦','ขายหน้าร้าน'],['orders','☷','ออเดอร์'],['kitchen','♨','ห้องครัว'],['products','□','เมนูสินค้า'],['costing','฿','คำนวณต้นทุน'],['reports','▥','รายงาน'],['settings','⚙','ตั้งค่า']];
 function api(action,payload={}){return new Promise((resolve,reject)=>{if(!state.api){reject(new Error('ยังไม่ได้ตั้งค่า URL ของ Apps Script'));return;}const data=btoa(unescape(encodeURIComponent(JSON.stringify(payload)))).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');const cb='mcb'+Date.now()+Math.floor(Math.random()*1000),s=document.createElement('script'),timer=setTimeout(()=>{delete window[cb];s.remove();reject(new Error('เชื่อมต่อไม่สำเร็จ กรุณาตรวจ URL หรืออินเทอร์เน็ต'));},9000);window[cb]=r=>{clearTimeout(timer);delete window[cb];s.remove();r&&r.ok?resolve(r):reject(new Error(r?.error||'เกิดข้อผิดพลาด'));};s.src=`${state.api.replace(/\/$/,'')}?action=${encodeURIComponent(action)}&data=${encodeURIComponent(data)}&callback=${cb}`;s.onerror=()=>{clearTimeout(timer);delete window[cb];reject(new Error('ไม่สามารถเชื่อมต่อ Apps Script'));};document.body.appendChild(s);});}
 function toast(msg){let n=$('#toast');if(!n){n=document.createElement('div');n.id='toast';n.style='position:fixed;bottom:80px;left:50%;transform:translateX(-50%);background:#173b32;color:white;padding:12px 18px;border-radius:12px;z-index:20;box-shadow:0 5px 25px #0002';document.body.appendChild(n);}n.textContent=msg;n.hidden=false;setTimeout(()=>n.hidden=true,2600);}
@@ -19,7 +19,15 @@ async function load(options={}) {
     state.knownOrderIds=incoming;
     state.data=d;state.hasLoaded=true;
     try{localStorage.setItem('mellow_data_cache',JSON.stringify(d));}catch(_){}
-    if(!options.silent||signature!==state.lastDataSignature){state.lastDataSignature=signature;render();}
+    // Do not replace the page while a modal or an upload is active.
+    // Background polling used to remove the product form mid-upload, so the
+    // completion handler then tried to write to a missing #fImage element.
+    const modalOpen=!!document.querySelector('.modal-back');
+    if(state.uiBusy>0||modalOpen){
+      if(!options.silent||signature!==state.lastDataSignature)state.pendingRender=true;
+    }else if(!options.silent||signature!==state.lastDataSignature||state.pendingRender){
+      state.lastDataSignature=signature;state.pendingRender=false;render();
+    }
   }catch(e){
     // หากเคยเชื่อมต่อแล้ว อย่าพากลับไปหน้ากรอก URL เพราะอาจเป็นแค่อินเทอร์เน็ตสะดุด
     if(!state.hasLoaded)render();
@@ -124,6 +132,8 @@ async function loadCostRecipe(){
   else toast('ไม่พบสูตรนี้ กรุณาซิงค์ข้อมูล');
 }
 async function uploadImage(file,purpose){
+  state.uiBusy++;
+  try {
   if(!/^image\/(jpeg|png|webp)$/.test(file.type))throw new Error('กรุณาเลือกรูป JPG, PNG หรือ WEBP');
   if(file.size>12*1024*1024)throw new Error('ไฟล์ต้นฉบับต้องไม่เกิน 12 MB');
   const dataUrl=await new Promise((resolve,reject)=>{const r=new FileReader();r.onload=()=>resolve(r.result);r.onerror=()=>reject(new Error('อ่านไฟล์รูปไม่สำเร็จ'));r.readAsDataURL(file);});
@@ -150,6 +160,8 @@ async function uploadImage(file,purpose){
     return status.url;
   }
   throw new Error('รออัปโหลดนานเกินไป กรุณาลองอีกครั้ง');
+
+  } finally { state.uiBusy=Math.max(0,state.uiBusy-1); }
 }
 function customerOrderUrl(table){
  const url=new URL('customer.html',location.href);
@@ -262,7 +274,7 @@ function wire(){
   $('#ingredientRows')?.addEventListener('click',e=>{if(e.target.classList.contains('remove-ingredient')){e.target.closest('tr').remove();calculateCost();}});
   ['costServings','targetFoodCost','packCost','otherCost'].forEach(id=>$('#'+id)?.addEventListener('input',calculateCost));
   if(state.page==='costing')calculateCost();
-  document.querySelectorAll('[data-cat]').forEach(b=>b.onclick=()=>{state.category=b.dataset.cat;render();});$('#search')?.addEventListener('input',e=>{state.search=e.target.value;const grid=$('.grid.products');if(grid){grid.innerHTML=productGridHTML();grid.querySelectorAll('[data-add]').forEach(b=>b.onclick=()=>addProductToCart(state.data.products.find(x=>x.id===b.dataset.add)));}});document.querySelectorAll('[data-add]').forEach(b=>b.onclick=()=>addProductToCart(state.data.products.find(x=>x.id===b.dataset.add)));document.querySelectorAll('[data-inc]').forEach(b=>b.onclick=()=>{state.cart[+b.dataset.inc].qty++;render();});document.querySelectorAll('[data-dec]').forEach(b=>b.onclick=()=>{let i=+b.dataset.dec;state.cart[i].qty--;if(!state.cart[i].qty)state.cart.splice(i,1);render();});$('#checkout')?.addEventListener('click',checkout);$('#newOrder')?.addEventListener('click',()=>{state.cart=[];render();});$('#scanBarcode')?.addEventListener('click',openBarcodeScanner);$('#openCustomerDisplay')?.addEventListener('click',openCustomerDisplay);document.querySelectorAll('[data-next]').forEach(b=>b.onclick=()=>nextStatus(b.dataset.next));document.querySelectorAll('[data-paid]').forEach(b=>b.onclick=()=>verify(b.dataset.paid));document.querySelectorAll('[data-slip]').forEach(b=>b.onclick=()=>attachSlip(b.dataset.slip));$('#addProduct')?.addEventListener('click',()=>productModal());$('#manageOptionSets')?.addEventListener('click',optionSetsModal);document.querySelectorAll('[data-edit]').forEach(b=>b.onclick=()=>productModal(state.data.products.find(p=>p.id===b.dataset.edit)));document.querySelectorAll('[data-del]').forEach(b=>b.onclick=async()=>{if(confirm('ยืนยันลบสินค้า?')){await withBusy(b,async()=>{try{await api('deleteProduct',{id:b.dataset.del});toast('ลบสินค้าแล้ว');load({silent:true});}catch(e){toast(e.message);}},'กำลังลบ…');}});$('#promptPayQRFile')?.addEventListener('change',async e=>{const file=e.target.files?.[0];if(!file)return;try{const url=await uploadImage(file,'promptPayQR');$('#promptPayQR').value=url;$('#promptPayQRPreview').src=url;$('#promptPayQRPreview').hidden=false;toast('อัปโหลด QR พร้อมเพย์แล้ว');}catch(err){toast(err.message);}});$('#saveSettings')?.addEventListener('click',saveSettings);$('#addBranch')?.addEventListener('click',addBranch);$('#addStaff')?.addEventListener('click',addStaff);$('#saveApiUrl')?.addEventListener('click',saveApiUrl);
+  document.querySelectorAll('[data-cat]').forEach(b=>b.onclick=()=>{state.category=b.dataset.cat;render();});$('#search')?.addEventListener('input',e=>{state.search=e.target.value;const grid=$('.grid.products');if(grid){grid.innerHTML=productGridHTML();grid.querySelectorAll('[data-add]').forEach(b=>b.onclick=()=>addProductToCart(state.data.products.find(x=>x.id===b.dataset.add)));}});document.querySelectorAll('[data-add]').forEach(b=>b.onclick=()=>addProductToCart(state.data.products.find(x=>x.id===b.dataset.add)));document.querySelectorAll('[data-inc]').forEach(b=>b.onclick=()=>{state.cart[+b.dataset.inc].qty++;render();});document.querySelectorAll('[data-dec]').forEach(b=>b.onclick=()=>{let i=+b.dataset.dec;state.cart[i].qty--;if(!state.cart[i].qty)state.cart.splice(i,1);render();});$('#checkout')?.addEventListener('click',checkout);$('#newOrder')?.addEventListener('click',()=>{state.cart=[];render();});$('#scanBarcode')?.addEventListener('click',openBarcodeScanner);$('#openCustomerDisplay')?.addEventListener('click',openCustomerDisplay);document.querySelectorAll('[data-next]').forEach(b=>b.onclick=()=>nextStatus(b.dataset.next));document.querySelectorAll('[data-paid]').forEach(b=>b.onclick=()=>verify(b.dataset.paid));document.querySelectorAll('[data-slip]').forEach(b=>b.onclick=()=>attachSlip(b.dataset.slip));$('#addProduct')?.addEventListener('click',()=>productModal());$('#manageOptionSets')?.addEventListener('click',optionSetsModal);document.querySelectorAll('[data-edit]').forEach(b=>b.onclick=()=>productModal(state.data.products.find(p=>p.id===b.dataset.edit)));document.querySelectorAll('[data-del]').forEach(b=>b.onclick=async()=>{if(confirm('ยืนยันลบสินค้า?')){await withBusy(b,async()=>{try{await api('deleteProduct',{id:b.dataset.del});toast('ลบสินค้าแล้ว');load({silent:true});}catch(e){toast(e.message);}},'กำลังลบ…');}});$('#promptPayQRFile')?.addEventListener('change',async e=>{const file=e.target.files?.[0];if(!file)return;try{const url=await uploadImage(file,'promptPayQR');const qrField=$('#promptPayQR'),preview=$('#promptPayQRPreview');if(!qrField||!preview){toast('อัปโหลด QR สำเร็จแล้ว กรุณาเปิดหน้าตั้งค่าอีกครั้ง');return;}qrField.value=url;preview.src=url;preview.hidden=false;toast('อัปโหลด QR พร้อมเพย์แล้ว');}catch(err){toast(err.message);}});$('#saveSettings')?.addEventListener('click',saveSettings);$('#addBranch')?.addEventListener('click',addBranch);$('#addStaff')?.addEventListener('click',addStaff);$('#saveApiUrl')?.addEventListener('click',saveApiUrl);
   $('#disconnect')?.addEventListener('click',()=>{if(!confirm('ต้องการลบ URL ที่บันทึกไว้ในอุปกรณ์นี้หรือไม่?'))return;localStorage.removeItem('mellow_api');state.api='';state.hasLoaded=false;renderSetup();});
 }
 function playNewOrderSound(){
@@ -414,7 +426,7 @@ function productModal(p={}) {
     <button class="btn secondary small" id="createOptionFromProduct" type="button">+ สร้างชุดตัวเลือกใหม่</button>
   </section><div class="modal-actions"><button class="btn secondary" id="cancel">ยกเลิก</button><button class="btn" id="saveProduct">บันทึกสินค้า</button></div></div></div>`);
   $('#cancel').onclick=()=>$('#modal').remove();
-  $('#fImageFile').onchange=async e=>{const file=e.target.files?.[0];if(!file)return;try{const url=await uploadImage(file,'product');$('#fImage').value=url;$('#fImagePreview').src=url;$('#fImagePreview').hidden=false;toast('อัปโหลดรูปเมนูแล้ว');}catch(err){toast(err.message);}};
+  $('#fImageFile').onchange=async e=>{const file=e.target.files?.[0];if(!file)return;try{const url=await uploadImage(file,'product');const imageField=$('#fImage'),preview=$('#fImagePreview');if(!imageField||!preview){toast('อัปโหลดรูปสำเร็จแล้ว กรุณาเปิดสินค้าเดิมอีกครั้งเพื่อบันทึกรูป');return;}imageField.value=url;preview.src=url;preview.hidden=false;toast('อัปโหลดรูปเมนูแล้ว');}catch(err){toast(err.message);}};
   $('#createOptionFromProduct').onclick=()=>{$('#modal').remove();optionSetsModal();};
   $('#saveProduct').onclick=async()=>{
     const btn=$('#saveProduct');
