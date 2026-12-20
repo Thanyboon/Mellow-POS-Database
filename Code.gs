@@ -1,0 +1,506 @@
+/** MELLOW POS — Google Apps Script API
+ * รุ่น 1.1: ชุดตัวเลือกกลาง + ควบคุมสต็อกทุกสินค้า
+ * อัปเกรดชีตเดิมโดยไม่ลบข้อมูล: รัน upgradeMellowPOS() หนึ่งครั้ง
+ */
+/** เรียกจาก Apps Script Editor หนึ่งครั้งเพื่อขอสิทธิ์ Google Drive ใหม่
+ * ไม่สร้างไฟล์และไม่แก้ไขข้อมูลร้าน ใช้ตรวจว่าบัญชีผู้ Deploy เข้าถึง Drive ได้
+ */
+function authorizeDriveAccess() {
+  const folder = DriveApp.getRootFolder();
+  const folderName = folder.getName();
+  return 'อนุญาต Google Drive แล้ว บัญชีนี้เข้าถึงโฟลเดอร์หลักได้: ' + folderName;
+}
+
+const CFG = {
+  VERSION: '2.3.0',
+  SHEETS: ['Settings','Branches','Staff','Products','Orders','OrderItems','Payments','Logs','OptionSets','CostRecipes','TableQRs']
+};
+
+function setupMellowPOS() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  if (!ss) throw new Error('กรุณาสร้าง Apps Script จาก Google Sheets: ส่วนขยาย > Apps Script');
+  PropertiesService.getScriptProperties().setProperty('DB_ID', ss.getId());
+  upgradeMellowPOS();
+  seedMellowPOS_();
+  return 'ตั้งค่าฐานข้อมูล Mellow POS เรียบร้อย';
+}
+
+/** อัปเกรดฐานข้อมูลเดิมอย่างปลอดภัย ไม่ลบแถวหรือชีตเดิม */
+function upgradeMellowPOS() {
+  let id = PropertiesService.getScriptProperties().getProperty('DB_ID');
+  let ss = id ? SpreadsheetApp.openById(id) : SpreadsheetApp.getActiveSpreadsheet();
+  if (!ss) throw new Error('ไม่พบ Google Sheets ที่ผูกกับโปรเจกต์');
+  PropertiesService.getScriptProperties().setProperty('DB_ID', ss.getId());
+
+  const headers = {
+    Settings:['key','value'],
+    Branches:['id','name','active'],
+    Staff:['id','name','pin','role','branchId','active'],
+    Products:['id','name','category','price','cost','stock','image','active','branchId','options','barcode'],
+    Orders:['id','orderNo','branchId','channel','tableName','customer','status','paymentStatus','subtotal','discount','total','note','createdAt','createdBy','slipUrl','trackingToken','statusUpdatedAt'],
+    OrderItems:['id','orderId','productId','name','qty','price','note','options'],
+    Payments:['id','orderId','method','amount','slipUrl','status','verifiedBy','createdAt'],
+    Logs:['id','action','detail','user','branchId','createdAt'],
+    OptionSets:['id','name','type','required','minSelect','maxSelect','items','active','createdAt'],
+    CostRecipes:['id','branchId','name','ingredients','servings','packCost','otherCost','targetFoodCost','createdAt','updatedAt','active'],
+    TableQRs:['id','branchId','tableName','active','createdAt','updatedAt']
+  };
+
+  Object.keys(headers).forEach(name => {
+    let sh = ss.getSheetByName(name);
+    if (!sh) sh = ss.insertSheet(name);
+    if (sh.getLastRow() === 0) sh.appendRow(headers[name]);
+    else {
+      // เพิ่มเฉพาะคอลัมน์ใหม่ที่ยังไม่มี โดยคงข้อมูลเดิมทั้งหมด
+      const current = sh.getRange(1,1,1,sh.getLastColumn()).getValues()[0].map(String);
+      headers[name].forEach(h => {
+        if (!current.includes(h)) {
+          sh.getRange(1, sh.getLastColumn()+1).setValue(h);
+          current.push(h);
+        }
+      });
+    }
+  });
+  seedMellowPOS_();
+  return 'อัปเกรดฐานข้อมูลเป็น MELLOW POS 1.1 เรียบร้อย';
+}
+
+function seedMellowPOS_() {
+  const ss = db_();
+  const set = ss.getSheetByName('Settings');
+  if (set.getLastRow() === 1) set.getRange(2,1,7,2).setValues([
+    ['shopName','Mellow Café'],['currency','THB'],['paymentMode','manual'],
+    ['promptPayId',''],['promptPayName',''],['promptPayQR',''],['receiptFooter','ขอบคุณที่ใช้บริการ']
+  ]);
+  const br = ss.getSheetByName('Branches');
+  if (br.getLastRow() === 1) br.appendRow(['BR001','สาขาหลัก',true]);
+  const st = ss.getSheetByName('Staff');
+  if (st.getLastRow() === 1) st.appendRow(['U001','เจ้าของร้าน','1234','owner','BR001',true]);
+  const p = ss.getSheetByName('Products');
+  if (p.getLastRow() === 1) p.getRange(2,1,5,10).setValues([
+    ['P001','ลาเต้','กาแฟ',65,25,100,'',true,'*','[]'],
+    ['P002','อเมริกาโน่','กาแฟ',55,18,100,'',true,'*','[]'],
+    ['P003','มัทฉะลาเต้','ชา',75,30,100,'',true,'*','[]'],
+    ['P004','ข้าวกะเพราไก่','อาหาร',75,35,100,'',true,'*','[]'],
+    ['P005','เค้กช็อกโกแลต','ขนม',95,40,30,'',true,'*','[]']
+  ]);
+}
+
+function doPost(e) {
+  let body={};
+  try {
+    body=JSON.parse((e.postData&&e.postData.contents)||'{}');
+    if(body.action==='imageUploadDirect') {
+      const result=saveImageDirect_(body.payload||{});
+      CacheService.getScriptCache().put('mellow_image_status_'+String(body.payload.uploadId),JSON.stringify(result),21600);
+      return ContentService.createTextOutput(JSON.stringify({ok:true})).setMimeType(ContentService.MimeType.JSON);
+    }
+    throw new Error('ไม่พบคำสั่ง POST');
+  } catch(err) {
+    const id=body&&body.payload&&body.payload.uploadId;
+    if(id) CacheService.getScriptCache().put('mellow_image_status_'+String(id),JSON.stringify({ok:false,error:String(err.message||err)}),21600);
+    return ContentService.createTextOutput(JSON.stringify({ok:false,error:String(err.message||err)})).setMimeType(ContentService.MimeType.JSON);
+  }
+}
+
+function doGet(e) {
+  const q = e.parameter || {}, cb = q.callback || '';
+  let out;
+  try {
+    const payload = q.data ? JSON.parse(Utilities.newBlob(Utilities.base64DecodeWebSafe(q.data)).getDataAsString()) : {};
+    out = route_(q.action, payload);
+  } catch(err) { out = {ok:false,error:String(err.message || err)}; }
+  const json = JSON.stringify(out);
+  if (cb && /^[\w.$]+$/.test(cb))
+    return ContentService.createTextOutput(cb+'('+json+');').setMimeType(ContentService.MimeType.JAVASCRIPT);
+  return ContentService.createTextOutput(json).setMimeType(ContentService.MimeType.JSON);
+}
+
+function route_(action,p) {
+  if (action==='bootstrap') return bootstrap_(p);
+  if (action==='saveCostRecipe') return saveCostRecipe_(p);
+  if (action==='deleteCostRecipe') return deleteCostRecipe_(p);
+  if (action==='saveTableQRs') return saveTableQRs_(p);
+  if (action==='deleteTableQR') return deleteTableQR_(p);
+  if (action==='renameTableQR') return renameTableQR_(p);
+  if (action==='saveOrder') return saveOrder_(p);
+  if (action==='orderStatus') return orderStatus_(p);
+  if (action==='trackOrder') return trackOrder_(p);
+  if (action==='saveProduct') return saveProduct_(p);
+  if (action==='deleteProduct') return deleteProduct_(p);
+  if (action==='saveSettings') return saveSettings_(p);
+  if (action==='addBranch') return addBranch_(p);
+  if (action==='addStaff') return addStaff_(p);
+  if (action==='verifyPayment') return verifyPayment_(p);
+  if (action==='submitPaymentSlip') return submitPaymentSlip_(p);
+  if (action==='saveOptionSet') return saveOptionSet_(p);
+  if (action==='deleteOptionSet') return deleteOptionSet_(p);
+  if (action==='imageUploadStatus') return imageUploadStatus_(p);
+  if (action==='imageUploadStart') return imageUploadStart_(p);
+  if (action==='imageUploadChunk') return imageUploadChunk_(p);
+  if (action==='imageUploadFinish') return imageUploadFinish_(p);
+  throw new Error('ไม่พบคำสั่งที่ร้องขอ');
+}
+
+function db_() {
+  const id = PropertiesService.getScriptProperties().getProperty('DB_ID');
+  if (!id) throw new Error('ยังไม่ได้ตั้งค่าระบบ กรุณารัน setupMellowPOS() หรือ upgradeMellowPOS()');
+  return SpreadsheetApp.openById(id);
+}
+function rows_(name) {
+  const sh=db_().getSheetByName(name);
+  if (!sh || sh.getLastRow()<2) return [];
+  const a=sh.getDataRange().getValues(), h=a.shift();
+  return a.filter(r=>r[0]!=='' && r[0]!=null).map(r=>Object.fromEntries(h.map((k,i)=>[k,r[i]])));
+}
+function append_(name,obj) {
+  const sh=db_().getSheetByName(name), h=sh.getRange(1,1,1,sh.getLastColumn()).getValues()[0];
+  sh.appendRow(h.map(k=>obj[k]===undefined?'':obj[k]));
+}
+function update_(name,id,obj) {
+  const sh=db_().getSheetByName(name);
+  if(!sh || sh.getLastRow()<2) return false;
+  const values=sh.getDataRange().getValues(), headers=values[0], idCol=headers.indexOf('id');
+  if(idCol<0) return false;
+  for(let r=1;r<values.length;r++) if(String(values[r][idCol])===String(id)) {
+    const row=values[r].slice();
+    headers.forEach((key,c)=>{if(Object.prototype.hasOwnProperty.call(obj,key)) row[c]=obj[key];});
+    sh.getRange(r+1,1,1,headers.length).setValues([row]);
+    return true;
+  }
+  return false;
+}
+function settings_(){return Object.fromEntries(rows_('Settings').map(x=>[x.key,x.value]));}
+
+function bootstrap_(p) {
+  const branch=p.branchId||'BR001';
+  return {
+    ok:true,version:CFG.VERSION,settings:settings_(),
+    branches:rows_('Branches').filter(x=>x.active!==false),
+    staff:rows_('Staff').filter(x=>x.active!==false).map(({pin,...x})=>x),
+    products:rows_('Products').filter(x=>x.active!==false&&(x.branchId==='*'||x.branchId===branch)),
+    // อ่านเฉพาะ 100 ออเดอร์ล่าสุด ไม่ดึงประวัติรายการสินค้า/การชำระทั้งหมดทุกครั้ง
+    orders:lastRows_('Orders',100).filter(x=>x.branchId===branch).reverse(),
+    orderItems:rows_('OrderItems').filter(x=>lastRows_('Orders',100).some(o=>String(o.branchId)===String(branch)&&String(o.id)===String(x.orderId))).map(x=>({...x,options:parseJson_(x.options,[])})),
+    optionSets:rows_('OptionSets').filter(x=>x.active!==false).map(x=>({...x,items:parseJson_(x.items,[])})),
+    costRecipes:rows_('CostRecipes').filter(x=>x.active!==false && (x.branchId==='*'||x.branchId===branch)).map(x=>({...x,ingredients:parseJson_(x.ingredients,[])})),
+    tableQRs:rows_('TableQRs').filter(x=>x.active!==false && String(x.branchId)===String(branch)).sort((a,b)=>String(a.tableName).localeCompare(String(b.tableName),'th',{numeric:true}))
+  };
+}
+function lastRows_(name,limit) {
+  const sh=db_().getSheetByName(name);
+  if(!sh||sh.getLastRow()<2)return [];
+  const last=sh.getLastRow(), start=Math.max(2,last-limit+1);
+  const values=sh.getRange(start,1,last-start+1,sh.getLastColumn()).getValues();
+  const headers=sh.getRange(1,1,1,sh.getLastColumn()).getValues()[0];
+  return values.filter(r=>r[0]!==''&&r[0]!=null).map(r=>Object.fromEntries(headers.map((h,i)=>[h,r[i]])));
+}
+function parseJson_(s, fallback) { try { return typeof s==='string' ? JSON.parse(s||'null')||fallback : s||fallback; } catch(e) { return fallback; } }
+
+function saveProduct_(p) {
+  if(!String(p.name||'').trim()) throw new Error('กรุณาระบุชื่อสินค้า');
+  const price=Number(p.price), cost=Number(p.cost), stock=Number(p.stock);
+  if(!Number.isFinite(price)||price<0) throw new Error('ราคาขายไม่ถูกต้อง');
+  if(!Number.isFinite(cost)||cost<0) throw new Error('ต้นทุนไม่ถูกต้อง');
+  if(!Number.isInteger(stock)||stock<0) throw new Error('สต็อกต้องเป็นจำนวนเต็มตั้งแต่ 0 ขึ้นไป');
+  const optionSetIds=(p.optionSetIds||[]).map(String);
+  const valid=new Set(rows_('OptionSets').filter(x=>x.active!==false).map(x=>String(x.id)));
+  optionSetIds.forEach(id=>{if(!valid.has(id)) throw new Error('พบชุดตัวเลือกที่ไม่มีอยู่ กรุณาโหลดหน้าใหม่');});
+  const id=p.id||'P'+Utilities.getUuid().slice(0,8);
+  const obj={id,name:String(p.name).trim(),category:String(p.category||'ทั่วไป').trim(),price,cost,stock,
+    image:p.image||'',active:true,branchId:p.branchId||'*',options:JSON.stringify(optionSetIds),barcode:String(p.barcode||'').trim()};
+  if(p.id) { if(!update_('Products',id,obj)) throw new Error('ไม่พบสินค้าเดิม'); }
+  else append_('Products',obj);
+  return {ok:true,id};
+}
+function deleteProduct_(p){update_('Products',p.id,{active:false});return{ok:true};}
+
+function saveOptionSet_(p) {
+  const name=String(p.name||'').trim();
+  if(!name) throw new Error('กรุณาตั้งชื่อชุดตัวเลือก');
+  const items=(p.items||[]).map(x=>({name:String(x.name||'').trim(),price:Number(x.price)||0}))
+    .filter(x=>x.name);
+  if(items.length<1) throw new Error('เพิ่มตัวเลือกอย่างน้อย 1 รายการ');
+  if(items.some(x=>x.price<0||!Number.isFinite(x.price))) throw new Error('ราคาตัวเลือกไม่ถูกต้อง');
+  const type=p.type==='multiple'?'multiple':'single';
+  const min=Math.max(0,Number(p.minSelect)||0), max=Math.max(1,Number(p.maxSelect)||1);
+  if(min>max || max>items.length) throw new Error('จำนวนขั้นต่ำ/สูงสุดไม่ถูกต้อง');
+  const id=p.id||'OS'+Utilities.getUuid().slice(0,8);
+  const obj={id,name,type,required:!!p.required,minSelect:min,maxSelect:type==='single'?1:max,
+    items:JSON.stringify(items),active:true,createdAt:new Date()};
+  if(p.id) { if(!update_('OptionSets',id,obj)) throw new Error('ไม่พบชุดตัวเลือกเดิม'); }
+  else append_('OptionSets',obj);
+  return {ok:true,id};
+}
+function deleteOptionSet_(p) {
+  const id=String(p.id||'');
+  const used=rows_('Products').some(x=>parseJson_(x.options,[]).includes(id));
+  if(used) throw new Error('ชุดตัวเลือกนี้ถูกใช้งานกับสินค้าอยู่ กรุณาถอดออกจากสินค้าก่อนลบ');
+  update_('OptionSets',id,{active:false});
+  return {ok:true};
+}
+
+function saveOrder_(p) {
+  const lock=LockService.getScriptLock(); lock.waitLock(10000);
+  try {
+    const branchId=String(p.branchId||'BR001');
+    const branch=rows_('Branches').find(b=>String(b.id)===branchId&&b.active!==false);
+    if(!branch) throw new Error('ไม่พบสาขาที่เลือก');
+    const input=p.items||[];
+    if(!input.length) throw new Error('กรุณาเลือกสินค้า');
+    const products=rows_('Products');
+    const optionSets=rows_('OptionSets').filter(x=>x.active!==false).map(x=>({...x,items:parseJson_(x.items,[])}));
+    const needed={}, normalized=[];
+    input.forEach(x=>{
+      const product=products.find(z=>String(z.id)===String(x.productId)&&z.active!==false&&(z.branchId==='*'||String(z.branchId)===branchId));
+      if(!product) throw new Error('ไม่พบสินค้าบางรายการในสาขานี้');
+      const qty=Number(x.qty);
+      if(!Number.isInteger(qty)||qty<1||qty>99) throw new Error('จำนวนสินค้าไม่ถูกต้อง');
+      needed[product.id]=(needed[product.id]||0)+qty;
+      const allowed=parseJson_(product.options,[]).map(String);
+      const selected=Array.isArray(x.options)?x.options:[];
+      let extra=0;
+      selected.forEach(choice=>{
+        const set=optionSets.find(s=>String(s.id)===String(choice.setId)&&allowed.includes(String(s.id)));
+        if(!set) throw new Error('พบตัวเลือกสินค้าที่ไม่ถูกต้อง');
+        const item=(set.items||[]).find(it=>String(it.name)===String(choice.name));
+        if(!item) throw new Error('ไม่พบตัวเลือก '+String(choice.name||''));
+        extra+=Number(item.price)||0;
+      });
+      const base=Number(product.price)||0;
+      normalized.push({productId:product.id,name:product.name,qty,price:base+extra,note:String(x.note||''),options:selected});
+    });
+    Object.keys(needed).forEach(id=>{
+      const product=products.find(x=>String(x.id)===String(id));
+      if(Number(product.stock)<needed[id]) throw new Error('สต็อกสินค้า "'+product.name+'" ไม่เพียงพอ (เหลือ '+product.stock+')');
+    });
+    const settings=settings_(), paymentMode=settings.paymentMode||'manual';
+    const id='O'+Date.now()+Utilities.getUuid().slice(0,4);
+    const no='A'+String(Date.now()).slice(-5);
+    const subtotal=normalized.reduce((s,x)=>s+x.price*x.qty,0);
+    const discount=Math.min(subtotal,Math.max(0,Number(p.discount)||0)), total=Math.max(0,subtotal-discount);
+    const order={id,orderNo:no,branchId,channel:p.channel||'หน้าร้าน',
+      tableName:String(p.tableName||'').slice(0,80),customer:String(p.customer||'').slice(0,100),
+      status:'รอรับออเดอร์',paymentStatus:paymentMode==='none'?'ไม่ต้องชำระ':'รอชำระ',trackingToken:Utilities.getUuid().replace(/-/g,''),statusUpdatedAt:new Date(),
+      subtotal,discount,total,note:String(p.note||'').slice(0,500),
+      createdAt:new Date(),createdBy:String(p.createdBy||'ลูกค้าสแกน QR').slice(0,80)};
+    append_('Orders',order);
+    normalized.forEach(x=>{
+      append_('OrderItems',{id:Utilities.getUuid(),orderId:id,productId:x.productId,name:x.name,
+        qty:x.qty,price:x.price,note:x.note,options:JSON.stringify(x.options||[])});
+    });
+    // หักสต็อกครั้งเดียวต่อสินค้า ป้องกันกรณีลูกค้าเพิ่มสินค้าเดียวกันหลายบรรทัด
+    Object.keys(needed).forEach(productId=>{
+      const prod=products.find(z=>String(z.id)===String(productId));
+      if(prod) update_('Products',prod.id,{stock:Number(prod.stock)-needed[productId]});
+    });
+    if(paymentMode==='none') append_('Payments',{id:Utilities.getUuid(),orderId:id,method:'ไม่ต้องชำระ',
+      amount:total,slipUrl:'',status:'ยืนยันแล้ว',verifiedBy:'ระบบ',createdAt:new Date()});
+    return{ok:true,id,orderNo:no,total,paymentMode,trackingToken:order.trackingToken};
+  } finally { lock.releaseLock(); }
+}
+function orderStatus_(p){
+  const allowed=['รอรับออเดอร์','กำลังทำ','เสร็จแล้ว','ส่งมอบ','ยกเลิก'];
+  if(!p.id||!allowed.includes(String(p.status)))throw new Error('ข้อมูลสถานะไม่ถูกต้อง');
+  const order=rows_('Orders').find(x=>String(x.id)===String(p.id));if(!order)throw new Error('ไม่พบออเดอร์');
+  const current=['รอรับออเดอร์','กำลังทำ','เสร็จแล้ว','ส่งมอบ','ยกเลิก'];
+  const from=current.indexOf(String(order.status)),to=current.indexOf(String(p.status));
+  if(p.status!=='ยกเลิก' && to<from)throw new Error('ไม่สามารถย้อนสถานะออเดอร์ได้');
+  update_('Orders',p.id,{status:p.status,statusUpdatedAt:new Date()});return{ok:true,status:p.status};
+}
+function trackOrder_(p){
+  const token=String(p.token||'');if(token.length<20)throw new Error('รหัสติดตามไม่ถูกต้อง');
+  const o=rows_('Orders').find(x=>String(x.trackingToken||'')===token);if(!o)throw new Error('ไม่พบออเดอร์');
+  return{ok:true,order:{orderNo:o.orderNo,status:o.status,paymentStatus:o.paymentStatus,tableName:o.tableName,total:o.total,createdAt:o.createdAt,statusUpdatedAt:o.statusUpdatedAt}};
+}
+function saveSettings_(p) {
+  const sh=db_().getSheetByName('Settings'), v=sh.getDataRange().getValues();
+  const index=new Map();
+  for(let i=1;i<v.length;i++) index.set(String(v[i][0]),i);
+  const append=[];
+  Object.keys(p).forEach(k=>{
+    if(index.has(k)) v[index.get(k)][1]=p[k];
+    else append.push([k,p[k]]);
+  });
+  if(v.length>1) sh.getRange(2,1,v.length-1,Math.max(2,sh.getLastColumn())).setValues(v.slice(1).map(r=>{const row=r.slice();while(row.length<Math.max(2,sh.getLastColumn()))row.push('');return row;}));
+  if(append.length) sh.getRange(sh.getLastRow()+1,1,append.length,2).setValues(append);
+  return{ok:true};
+}
+function addBranch_(p){if(!p.name)throw new Error('กรุณาระบุชื่อสาขา');const id='BR'+Date.now().toString().slice(-6);append_('Branches',{id,name:p.name,active:true});return{ok:true,id};}
+function addStaff_(p){if(!p.name||!p.pin)throw new Error('กรุณากรอกชื่อและ PIN');const id='U'+Date.now().toString().slice(-6);append_('Staff',{id,name:p.name,pin:String(p.pin),role:p.role||'cashier',branchId:p.branchId||'BR001',active:true});return{ok:true,id};}
+function submitPaymentSlip_(p){
+  const order=rows_('Orders').find(x=>String(x.id)===String(p.orderId));
+  if(!order)throw new Error('ไม่พบออเดอร์');
+  if(order.paymentStatus==='ชำระแล้ว')throw new Error('ออเดอร์นี้ชำระเงินแล้ว');
+  const url=String(p.slipUrl||'');
+  if(!/^https:\/\/drive\.google\.com\//.test(url))throw new Error('ไม่พบไฟล์สลิปที่อัปโหลด');
+  const old=rows_('Payments').find(x=>String(x.orderId)===String(p.orderId));
+  if(old) update_('Payments',old.id,{method:'พร้อมเพย์',amount:Number(order.total)||0,slipUrl:url,status:'รอตรวจสอบ',createdAt:new Date()});
+  else append_('Payments',{id:Utilities.getUuid(),orderId:order.id,method:'พร้อมเพย์',amount:Number(order.total)||0,slipUrl:url,status:'รอตรวจสอบ',verifiedBy:'',createdAt:new Date()});
+  update_('Orders',order.id,{paymentStatus:'รอตรวจสอบ',slipUrl:url});
+  return{ok:true};
+}
+function verifyPayment_(p){
+  const order=rows_('Orders').find(x=>String(x.id)===String(p.orderId));
+  if(!order)throw new Error('ไม่พบออเดอร์');
+  const pay=rows_('Payments').find(x=>String(x.orderId)===String(p.orderId));
+  if(!pay||!pay.slipUrl)throw new Error('ยังไม่มีสลิปแนบ กรุณาแนบสลิปก่อนยืนยัน');
+  if(pay.status==='ยืนยันแล้ว')return{ok:true,alreadyVerified:true};
+  update_('Payments',pay.id,{status:'ยืนยันแล้ว',verifiedBy:p.verifiedBy||'ผู้จัดการ',verifiedAt:new Date()});
+  update_('Orders',p.orderId,{paymentStatus:'ชำระแล้ว'});
+  return{ok:true};
+}
+
+
+/** เริ่มอัปโหลดรูปภาพแบบแบ่งชิ้น เพื่อไม่ให้ URL JSONP ยาวเกินไป */
+function imageUploadStart_(p) {
+  const name=String(p.name||'image').replace(/[^\wก-๙.-]/g,'_').slice(0,90);
+  const mime=String(p.mimeType||'image/jpeg');
+  if(!/^image\/(jpeg|png|webp)$/.test(mime)) throw new Error('รองรับเฉพาะรูป JPG, PNG หรือ WEBP');
+  const id='UP'+Utilities.getUuid().replace(/-/g,'');
+  const meta={name,mime,purpose:p.purpose==='promptPayQR'?'promptPayQR':'product',productId:String(p.productId||'')};
+  CacheService.getScriptCache().put('mellow_upload_meta_'+id,JSON.stringify(meta),21600);
+  return {ok:true,uploadId:id};
+}
+function imageUploadChunk_(p) {
+  const id=String(p.uploadId||''), index=Number(p.index), chunk=String(p.chunk||'');
+  if(!/^UP[A-Fa-f0-9]+$/.test(id)||!Number.isInteger(index)||index<0) throw new Error('ข้อมูลอัปโหลดไม่ถูกต้อง');
+  if(!chunk||chunk.length>40000) throw new Error('ขนาดข้อมูลรูปภาพแต่ละส่วนไม่ถูกต้อง');
+  const cache=CacheService.getScriptCache();
+  if(!cache.get('mellow_upload_meta_'+id)) throw new Error('หมดเวลาอัปโหลด กรุณาเลือกรูปใหม่');
+  cache.put('mellow_upload_'+id+'_'+index,chunk,21600);
+  return {ok:true,index};
+}
+function imageUploadFinish_(p) {
+  const id=String(p.uploadId||''), count=Number(p.count);
+  if(!/^UP[A-Fa-f0-9]+$/.test(id)||!Number.isInteger(count)||count<1||count>80) throw new Error('ข้อมูลอัปโหลดไม่ครบ');
+  const cache=CacheService.getScriptCache(), metaRaw=cache.get('mellow_upload_meta_'+id);
+  if(!metaRaw) throw new Error('หมดเวลาอัปโหลด กรุณาเลือกรูปใหม่');
+  const meta=JSON.parse(metaRaw), chunks=[];
+  for(let i=0;i<count;i++){
+    const part=cache.get('mellow_upload_'+id+'_'+i);
+    if(part===null) throw new Error('อัปโหลดรูปไม่ครบ กรุณาลองใหม่');
+    chunks.push(part);
+  }
+  const bytes=Utilities.base64Decode(chunks.join(''));
+  if(bytes.length>2500000) throw new Error('รูปภาพมีขนาดใหญ่เกิน 2.5 MB');
+  const blob=Utilities.newBlob(bytes,meta.mime,meta.name);
+  const file=DriveApp.createFile(blob);
+  file.setSharing(DriveApp.Access.ANYONE_WITH_LINK,DriveApp.Permission.VIEW);
+  const fileId=file.getId();
+  const url='https://drive.google.com/thumbnail?id='+fileId+'&sz=w1600';
+  if(meta.purpose==='promptPayQR'){
+    const sh=db_().getSheetByName('Settings');
+    const vals=sh.getDataRange().getValues();
+    let found=false;
+    for(let r=1;r<vals.length;r++) if(vals[r][0]==='promptPayQR'){sh.getRange(r+1,2).setValue(url);found=true;break;}
+    if(!found) sh.appendRow(['promptPayQR',url]);
+  }
+  // ล้างชิ้นข้อมูลชั่วคราว
+  cache.remove('mellow_upload_meta_'+id);
+  for(let i=0;i<count;i++) cache.remove('mellow_upload_'+id+'_'+i);
+  return {ok:true,url,fileId,purpose:meta.purpose};
+}
+
+
+/** อัปโหลดภาพด้วย POST body เพื่อหลีกเลี่ยงข้อจำกัดความยาว URL */
+function saveImageDirect_(p) {
+  const id=String(p.uploadId||'');
+  if(!/^IMG[A-Za-z0-9_-]{8,80}$/.test(id)) throw new Error('รหัสอัปโหลดไม่ถูกต้อง');
+  const mime=String(p.mimeType||'');
+  if(!/^image\/(jpeg|png|webp)$/.test(mime)) throw new Error('รองรับเฉพาะ JPG, PNG หรือ WEBP');
+  const base64=String(p.base64||'');
+  if(!base64||base64.length>3400000) throw new Error('รูปภาพมีขนาดใหญ่เกิน 2.5 MB');
+  const bytes=Utilities.base64Decode(base64);
+  if(bytes.length>2500000) throw new Error('รูปภาพมีขนาดใหญ่เกิน 2.5 MB');
+  const name=String(p.name||'mellow-image').replace(/[^\wก-๙.-]/g,'_').slice(0,90);
+  const file=DriveApp.createFile(Utilities.newBlob(bytes,mime,name));
+  file.setSharing(DriveApp.Access.ANYONE_WITH_LINK,DriveApp.Permission.VIEW);
+  const url='https://drive.google.com/thumbnail?id='+file.getId()+'&sz=w1600';
+  if(p.purpose==='promptPayQR') {
+    const sh=db_().getSheetByName('Settings'), vals=sh.getDataRange().getValues();
+    let found=false;
+    for(let r=1;r<vals.length;r++) if(vals[r][0]==='promptPayQR'){sh.getRange(r+1,2).setValue(url);found=true;break;}
+    if(!found) sh.appendRow(['promptPayQR',url]);
+  }
+  return {ok:true,url,fileId:file.getId(),purpose:p.purpose||'product'};
+}
+function imageUploadStatus_(p) {
+  const id=String(p.uploadId||'');
+  const raw=CacheService.getScriptCache().get('mellow_image_status_'+id);
+  return raw?JSON.parse(raw):{ok:true,pending:true};
+}
+
+
+/** บันทึกสูตรคำนวณต้นทุนลง Google Sheets */
+function saveCostRecipe_(p) {
+  const name=String(p.name||'').trim();
+  if(!name) throw new Error('กรุณาตั้งชื่อสูตร');
+  const ingredients=(p.ingredients||[]).map(x=>({
+    name:String(x.name||'').trim(),
+    qty:Math.max(0,Number(x.qty)||0),
+    unitCost:Math.max(0,Number(x.unitCost)||0)
+  })).filter(x=>x.name);
+  if(!ingredients.length) throw new Error('กรุณาเพิ่มวัตถุดิบอย่างน้อย 1 รายการ');
+  const servings=Math.max(1,Number(p.servings)||1);
+  const target=Math.min(100,Math.max(1,Number(p.targetFoodCost)||30));
+  const id=p.id||'CR'+Utilities.getUuid().slice(0,10);
+  const old=p.id?rows_('CostRecipes').find(x=>String(x.id)===String(p.id)):null;
+  const obj={
+    id,branchId:p.branchId||'BR001',name,
+    ingredients:JSON.stringify(ingredients),servings,
+    packCost:Math.max(0,Number(p.packCost)||0),
+    otherCost:Math.max(0,Number(p.otherCost)||0),
+    targetFoodCost:target,createdAt:old?.createdAt||new Date(),
+    updatedAt:new Date(),active:true
+  };
+  if(old) update_('CostRecipes',id,obj); else append_('CostRecipes',obj);
+  return {ok:true,id};
+}
+function deleteCostRecipe_(p) {
+  if(!p.id) throw new Error('ไม่พบสูตรที่ต้องการลบ');
+  update_('CostRecipes',p.id,{active:false});
+  return {ok:true};
+}
+
+
+/** บันทึกหลายโต๊ะพร้อมกัน โดยไม่สร้างชื่อซ้ำในสาขาเดียวกัน */
+function saveTableQRs_(p) {
+  const branchId=String(p.branchId||'BR001');
+  if(!rows_('Branches').some(b=>String(b.id)===branchId&&b.active!==false)) throw new Error('ไม่พบสาขาที่เลือก');
+  const names=[...new Set((p.names||[]).map(x=>String(x||'').trim()).filter(Boolean))];
+  if(!names.length) throw new Error('กรุณาระบุชื่อโต๊ะอย่างน้อย 1 โต๊ะ');
+  if(names.length>100) throw new Error('เพิ่มได้ครั้งละไม่เกิน 100 โต๊ะ');
+  if(names.some(n=>n.length>60)) throw new Error('ชื่อโต๊ะต้องไม่เกิน 60 ตัวอักษร');
+  const lock=LockService.getScriptLock();lock.waitLock(10000);
+  try {
+    const existing=rows_('TableQRs').filter(x=>String(x.branchId)===branchId);
+    const existingNames=new Set(existing.filter(x=>x.active!==false).map(x=>String(x.tableName).toLowerCase()));
+    const added=[],skipped=[];
+    names.forEach(name=>{
+      if(existingNames.has(name.toLowerCase())){skipped.push(name);return;}
+      const old=existing.find(x=>String(x.tableName).toLowerCase()===name.toLowerCase());
+      if(old) update_('TableQRs',old.id,{active:true,updatedAt:new Date()});
+      else append_('TableQRs',{id:'TQ'+Utilities.getUuid().slice(0,10),branchId,tableName:name,active:true,createdAt:new Date(),updatedAt:new Date()});
+      existingNames.add(name.toLowerCase());added.push(name);
+    });
+    return {ok:true,added,skipped};
+  } finally {lock.releaseLock();}
+}
+function deleteTableQR_(p) {
+  const row=rows_('TableQRs').find(x=>String(x.id)===String(p.id)&&String(x.branchId)===String(p.branchId||'BR001'));
+  if(!row)throw new Error('ไม่พบโต๊ะที่ต้องการลบ');
+  update_('TableQRs',row.id,{active:false,updatedAt:new Date()});
+  return {ok:true};
+}
+function renameTableQR_(p) {
+  const name=String(p.tableName||'').trim();
+  if(!name||name.length>60)throw new Error('กรุณาระบุชื่อโต๊ะไม่เกิน 60 ตัวอักษร');
+  const branchId=String(p.branchId||'BR001');
+  const row=rows_('TableQRs').find(x=>String(x.id)===String(p.id)&&String(x.branchId)===branchId);
+  if(!row)throw new Error('ไม่พบโต๊ะที่ต้องการแก้ไข');
+  const duplicate=rows_('TableQRs').some(x=>String(x.branchId)===branchId&&x.active!==false&&String(x.id)!==String(p.id)&&String(x.tableName).toLowerCase()===name.toLowerCase());
+  if(duplicate)throw new Error('มีชื่อโต๊ะนี้แล้ว');
+  update_('TableQRs',row.id,{tableName:name,updatedAt:new Date()});
+  return {ok:true};
+}
