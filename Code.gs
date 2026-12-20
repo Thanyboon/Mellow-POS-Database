@@ -3,7 +3,7 @@
  * อัปเกรดชีตเดิมโดยไม่ลบข้อมูล: รัน upgradeMellowPOS() หนึ่งครั้ง
  */
 const CFG = {
-  VERSION: '1.9.0',
+  VERSION: '2.0.0',
   SHEETS: ['Settings','Branches','Staff','Products','Orders','OrderItems','Payments','Logs','OptionSets','CostRecipes','TableQRs']
 };
 
