@@ -2,6 +2,7 @@
 const $=s=>document.querySelector(s);
 const params=new URLSearchParams(location.search);
 const API=(params.get('api')||'').trim(),BRANCH=params.get('branch')||'BR001',TABLE=params.get('table')||'หน้าร้าน';
+let trackingTimer=null;
 let data={products:[],settings:{}},cart=[],busy=false;
 const money=n=>'฿'+Number(n||0).toLocaleString('th-TH',{maximumFractionDigits:2});
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -38,9 +39,15 @@ async function placeOrder(){
   const mode=r.paymentMode||data.settings.paymentMode||'manual';
   const payBlock=mode==='none'?'<div class="customer-paid-note">ร้านตั้งค่าให้ไม่ต้องยืนยันชำระเงินในระบบ กรุณารอร้านรับออเดอร์</div>':
    `<div class="customer-pay-box"><h2>ชำระเงิน</h2>${data.settings.promptPayQR?`<img class="customer-pay-qr" src="${esc(data.settings.promptPayQR)}" alt="QR พร้อมเพย์">`:''}<b>${money(r.total)}</b><p>โอนผ่านพร้อมเพย์ ${esc(data.settings.promptPayId||'')} ${esc(data.settings.promptPayName||'')}</p><label class="customer-slip">แนบสลิปการโอน<input type="file" id="customerSlip" accept="image/*"></label><button class="customer-submit" id="sendSlip">ส่งสลิปให้ร้านตรวจสอบ</button><small>ออเดอร์ถูกส่งเข้าร้านแล้ว สถานะชำระเงินจะรอตรวจสอบจนกว่าพนักงานยืนยัน</small></div>`;
-  $('#customerApp').innerHTML=`<main class="customer-success"><div class="customer-success-icon">✓</div><h1>รับออเดอร์แล้ว</h1><p>เลขที่ออเดอร์</p><strong class="customer-order-number">${esc(r.orderNo)}</strong><p>ยอดชำระ ${money(r.total)}</p>${payBlock}<a href="customer.html?api=${encodeURIComponent(API)}&branch=${encodeURIComponent(BRANCH)}&table=${encodeURIComponent(TABLE)}" class="customer-back">กลับไปเลือกเมนู</a></main>`;
+  $('#customerApp').innerHTML=`<main class="customer-success"><div class="customer-success-icon">✓</div><h1>รับออเดอร์แล้ว</h1><p>เลขที่ออเดอร์</p><strong class="customer-order-number">${esc(r.orderNo)}</strong><p>ยอดชำระ ${money(r.total)}</p><section class="customer-track" id="customerTrack"><h2>ติดตามสถานะออเดอร์</h2><strong class="track-status">รอรับออเดอร์</strong><p>หน้านี้จะอัปเดตสถานะให้อัตโนมัติ</p></section>${payBlock}<a href="customer.html?api=${encodeURIComponent(API)}&branch=${encodeURIComponent(BRANCH)}&table=${encodeURIComponent(TABLE)}" class="customer-back">กลับไปเลือกเมนู</a></main>`;
   if(mode!=='none')$('#sendSlip')?.addEventListener('click',()=>uploadSlip(r.id));
+  startTracking(r.trackingToken);
  }catch(e){busy=false;render();alert(e.message);}
+}
+
+async function startTracking(token){
+ if(!token)return;const update=async()=>{try{const r=await api('trackOrder',{token});const box=$('#customerTrack');if(!box)return;const steps=['รอรับออเดอร์','กำลังทำ','เสร็จแล้ว','ส่งมอบ'],idx=steps.indexOf(r.order.status);box.innerHTML=`<h2>ติดตามสถานะออเดอร์</h2><div class="track-steps">${steps.map((x,i)=>`<div class="track-step ${i<=idx?'done':''}"><span>${i<idx?'✓':i+1}</span><small>${x==='เสร็จแล้ว'?'พร้อมรับ':x}</small></div>`).join('')}</div><strong class="track-status">${esc(r.order.status)}</strong><p>สถานะชำระเงิน: ${esc(r.order.paymentStatus)}</p><small>อัปเดตล่าสุด ${new Date(r.order.statusUpdatedAt||Date.now()).toLocaleTimeString('th-TH')}</small>`;}catch(e){}}
+ await update();if(trackingTimer)clearInterval(trackingTimer);trackingTimer=setInterval(update,12000);
 }
 async function uploadSlip(orderId){
  const file=$('#customerSlip')?.files?.[0];if(!file)return alert('กรุณาเลือกรูปสลิปก่อน');

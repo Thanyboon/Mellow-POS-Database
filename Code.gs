@@ -3,7 +3,7 @@
  * อัปเกรดชีตเดิมโดยไม่ลบข้อมูล: รัน upgradeMellowPOS() หนึ่งครั้ง
  */
 const CFG = {
-  VERSION: '1.7.0',
+  VERSION: '1.9.0',
   SHEETS: ['Settings','Branches','Staff','Products','Orders','OrderItems','Payments','Logs','OptionSets','CostRecipes','TableQRs']
 };
 
@@ -28,7 +28,7 @@ function upgradeMellowPOS() {
     Branches:['id','name','active'],
     Staff:['id','name','pin','role','branchId','active'],
     Products:['id','name','category','price','cost','stock','image','active','branchId','options'],
-    Orders:['id','orderNo','branchId','channel','tableName','customer','status','paymentStatus','subtotal','discount','total','note','createdAt','createdBy','slipUrl'],
+    Orders:['id','orderNo','branchId','channel','tableName','customer','status','paymentStatus','subtotal','discount','total','note','createdAt','createdBy','slipUrl','trackingToken','statusUpdatedAt'],
     OrderItems:['id','orderId','productId','name','qty','price','note','options'],
     Payments:['id','orderId','method','amount','slipUrl','status','verifiedBy','createdAt'],
     Logs:['id','action','detail','user','branchId','createdAt'],
@@ -116,6 +116,7 @@ function route_(action,p) {
   if (action==='renameTableQR') return renameTableQR_(p);
   if (action==='saveOrder') return saveOrder_(p);
   if (action==='orderStatus') return orderStatus_(p);
+  if (action==='trackOrder') return trackOrder_(p);
   if (action==='saveProduct') return saveProduct_(p);
   if (action==='deleteProduct') return deleteProduct_(p);
   if (action==='saveSettings') return saveSettings_(p);
@@ -166,6 +167,7 @@ function bootstrap_(p) {
     products:rows_('Products').filter(x=>x.active!==false&&(x.branchId==='*'||x.branchId===branch)),
     // อ่านเฉพาะ 100 ออเดอร์ล่าสุด ไม่ดึงประวัติรายการสินค้า/การชำระทั้งหมดทุกครั้ง
     orders:lastRows_('Orders',100).filter(x=>x.branchId===branch).reverse(),
+    orderItems:rows_('OrderItems').filter(x=>lastRows_('Orders',100).some(o=>String(o.branchId)===String(branch)&&String(o.id)===String(x.orderId))).map(x=>({...x,options:parseJson_(x.options,[])})),
     optionSets:rows_('OptionSets').filter(x=>x.active!==false).map(x=>({...x,items:parseJson_(x.items,[])})),
     costRecipes:rows_('CostRecipes').filter(x=>x.active!==false && (x.branchId==='*'||x.branchId===branch)).map(x=>({...x,ingredients:parseJson_(x.ingredients,[])})),
     tableQRs:rows_('TableQRs').filter(x=>x.active!==false && String(x.branchId)===String(branch)).sort((a,b)=>String(a.tableName).localeCompare(String(b.tableName),'th',{numeric:true}))
@@ -265,7 +267,7 @@ function saveOrder_(p) {
     const discount=Math.min(subtotal,Math.max(0,Number(p.discount)||0)), total=Math.max(0,subtotal-discount);
     const order={id,orderNo:no,branchId,channel:p.channel||'หน้าร้าน',
       tableName:String(p.tableName||'').slice(0,80),customer:String(p.customer||'').slice(0,100),
-      status:'รอรับออเดอร์',paymentStatus:paymentMode==='none'?'ไม่ต้องชำระ':'รอชำระ',
+      status:'รอรับออเดอร์',paymentStatus:paymentMode==='none'?'ไม่ต้องชำระ':'รอชำระ',trackingToken:Utilities.getUuid().replace(/-/g,''),statusUpdatedAt:new Date(),
       subtotal,discount,total,note:String(p.note||'').slice(0,500),
       createdAt:new Date(),createdBy:String(p.createdBy||'ลูกค้าสแกน QR').slice(0,80)};
     append_('Orders',order);
@@ -280,10 +282,23 @@ function saveOrder_(p) {
     });
     if(paymentMode==='none') append_('Payments',{id:Utilities.getUuid(),orderId:id,method:'ไม่ต้องชำระ',
       amount:total,slipUrl:'',status:'ยืนยันแล้ว',verifiedBy:'ระบบ',createdAt:new Date()});
-    return{ok:true,id,orderNo:no,total,paymentMode};
+    return{ok:true,id,orderNo:no,total,paymentMode,trackingToken:order.trackingToken};
   } finally { lock.releaseLock(); }
 }
-function orderStatus_(p){if(!p.id||!p.status)throw new Error('ข้อมูลสถานะไม่ครบ');update_('Orders',p.id,{status:p.status});return{ok:true};}
+function orderStatus_(p){
+  const allowed=['รอรับออเดอร์','กำลังทำ','เสร็จแล้ว','ส่งมอบ','ยกเลิก'];
+  if(!p.id||!allowed.includes(String(p.status)))throw new Error('ข้อมูลสถานะไม่ถูกต้อง');
+  const order=rows_('Orders').find(x=>String(x.id)===String(p.id));if(!order)throw new Error('ไม่พบออเดอร์');
+  const current=['รอรับออเดอร์','กำลังทำ','เสร็จแล้ว','ส่งมอบ','ยกเลิก'];
+  const from=current.indexOf(String(order.status)),to=current.indexOf(String(p.status));
+  if(p.status!=='ยกเลิก' && to<from)throw new Error('ไม่สามารถย้อนสถานะออเดอร์ได้');
+  update_('Orders',p.id,{status:p.status,statusUpdatedAt:new Date()});return{ok:true,status:p.status};
+}
+function trackOrder_(p){
+  const token=String(p.token||'');if(token.length<20)throw new Error('รหัสติดตามไม่ถูกต้อง');
+  const o=rows_('Orders').find(x=>String(x.trackingToken||'')===token);if(!o)throw new Error('ไม่พบออเดอร์');
+  return{ok:true,order:{orderNo:o.orderNo,status:o.status,paymentStatus:o.paymentStatus,tableName:o.tableName,total:o.total,createdAt:o.createdAt,statusUpdatedAt:o.statusUpdatedAt}};
+}
 function saveSettings_(p) {
   const sh=db_().getSheetByName('Settings'),v=sh.getDataRange().getValues();
   Object.keys(p).forEach(k=>{let found=false;for(let i=1;i<v.length;i++)if(v[i][0]===k){sh.getRange(i+1,2).setValue(p[k]);found=true;break;}if(!found)sh.appendRow([k,p[k]]);});
