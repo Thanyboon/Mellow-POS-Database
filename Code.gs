@@ -12,8 +12,8 @@ function authorizeDriveAccess() {
 }
 
 const CFG = {
-  VERSION: '2.3.0',
-  SHEETS: ['Settings','Branches','Staff','Products','Orders','OrderItems','Payments','Logs','OptionSets','CostRecipes','TableQRs']
+  VERSION: '2.9.0',
+  SHEETS: ['Settings','Branches','Staff','Products','Orders','OrderItems','Payments','Logs','OptionSets','CostRecipes','TableQRs','ProductCategories']
 };
 
 function setupMellowPOS() {
@@ -22,6 +22,7 @@ function setupMellowPOS() {
   PropertiesService.getScriptProperties().setProperty('DB_ID', ss.getId());
   upgradeMellowPOS();
   seedMellowPOS_();
+  seedProductCategories_();
   return 'ตั้งค่าฐานข้อมูล Mellow POS เรียบร้อย';
 }
 
@@ -43,7 +44,8 @@ function upgradeMellowPOS() {
     Logs:['id','action','detail','user','branchId','createdAt'],
     OptionSets:['id','name','type','required','minSelect','maxSelect','items','active','createdAt'],
     CostRecipes:['id','branchId','name','ingredients','servings','packCost','otherCost','targetFoodCost','createdAt','updatedAt','active'],
-    TableQRs:['id','branchId','tableName','active','createdAt','updatedAt']
+    TableQRs:['id','branchId','tableName','active','createdAt','updatedAt'],
+    ProductCategories:['id','name','active','createdAt','updatedAt']
   };
 
   Object.keys(headers).forEach(name => {
@@ -62,6 +64,7 @@ function upgradeMellowPOS() {
     }
   });
   seedMellowPOS_();
+  seedProductCategories_();
   return 'อัปเกรดฐานข้อมูลเป็น MELLOW POS 1.1 เรียบร้อย';
 }
 
@@ -84,6 +87,18 @@ function seedMellowPOS_() {
     ['P004','ข้าวกะเพราไก่','อาหาร',75,35,100,'',true,'*','[]'],
     ['P005','เค้กช็อกโกแลต','ขนม',95,40,30,'',true,'*','[]']
   ]);
+}
+
+function seedProductCategories_() {
+  const sh=db_().getSheetByName('ProductCategories');
+  if(!sh) return;
+  const existing=new Set(rows_('ProductCategories').map(x=>String(x.name||'').trim().toLowerCase()));
+  const fromProducts=[...new Set(rows_('Products').map(x=>String(x.category||'').trim()).filter(Boolean))];
+  const defaults=['กาแฟ','ชา','อาหาร','ขนม'];
+  [...fromProducts,...defaults].forEach(name=>{
+    const key=name.toLowerCase();
+    if(!existing.has(key)) { append_('ProductCategories',{id:'CAT'+Utilities.getUuid().slice(0,8),name,active:true,createdAt:new Date().toISOString(),updatedAt:new Date().toISOString()}); existing.add(key); }
+  });
 }
 
 function doPost(e) {
@@ -127,6 +142,8 @@ function route_(action,p) {
   if (action==='orderStatus') return orderStatus_(p);
   if (action==='trackOrder') return trackOrder_(p);
   if (action==='saveProduct') return saveProduct_(p);
+  if (action==='saveCategory') return saveCategory_(p);
+  if (action==='deleteCategory') return deleteCategory_(p);
   if (action==='deleteProduct') return deleteProduct_(p);
   if (action==='saveSettings') return saveSettings_(p);
   if (action==='addBranch') return addBranch_(p);
@@ -181,6 +198,7 @@ function bootstrap_(p) {
     branches:rows_('Branches').filter(x=>x.active!==false),
     staff:rows_('Staff').filter(x=>x.active!==false).map(({pin,...x})=>x),
     products:rows_('Products').filter(x=>x.active!==false&&(x.branchId==='*'||x.branchId===branch)),
+    categories:rows_('ProductCategories').filter(x=>x.active!==false).sort((a,b)=>String(a.name).localeCompare(String(b.name),'th')),
     // อ่านเฉพาะ 100 ออเดอร์ล่าสุด ไม่ดึงประวัติรายการสินค้า/การชำระทั้งหมดทุกครั้ง
     orders:lastRows_('Orders',100).filter(x=>x.branchId===branch).reverse(),
     orderItems:rows_('OrderItems').filter(x=>lastRows_('Orders',100).some(o=>String(o.branchId)===String(branch)&&String(o.id)===String(x.orderId))).map(x=>({...x,options:parseJson_(x.options,[])})),
@@ -215,6 +233,34 @@ function saveProduct_(p) {
   else append_('Products',obj);
   return {ok:true,id};
 }
+function saveCategory_(p) {
+  const name=String(p.name||'').trim();
+  if(!name) throw new Error('กรุณาระบุชื่อหมวดหมู่');
+  const all=rows_('ProductCategories');
+  const duplicate=all.find(x=>x.active!==false&&String(x.name).toLowerCase()===name.toLowerCase()&&String(x.id)!==String(p.id||''));
+  if(duplicate) throw new Error('มีหมวดหมู่นี้อยู่แล้ว');
+  const now=new Date().toISOString();
+  if(p.id) {
+    const old=all.find(x=>String(x.id)===String(p.id));
+    if(!old) throw new Error('ไม่พบหมวดหมู่');
+    update_('ProductCategories',p.id,{name,updatedAt:now});
+    // Keep existing products linked to the renamed category.
+    rows_('Products').filter(x=>String(x.category)===String(old.name)).forEach(x=>update_('Products',x.id,{category:name}));
+    return {ok:true,id:p.id,name};
+  }
+  const id='CAT'+Utilities.getUuid().slice(0,8);
+  append_('ProductCategories',{id,name,active:true,createdAt:now,updatedAt:now});
+  return {ok:true,id,name};
+}
+function deleteCategory_(p) {
+  const cat=rows_('ProductCategories').find(x=>String(x.id)===String(p.id));
+  if(!cat) throw new Error('ไม่พบหมวดหมู่');
+  const inUse=rows_('Products').some(x=>x.active!==false&&String(x.category)===String(cat.name));
+  if(inUse) throw new Error('หมวดหมู่นี้ยังมีสินค้าใช้อยู่ กรุณาย้ายสินค้าก่อนลบ');
+  update_('ProductCategories',p.id,{active:false,updatedAt:new Date().toISOString()});
+  return {ok:true};
+}
+
 function deleteProduct_(p){update_('Products',p.id,{active:false});return{ok:true};}
 
 function saveOptionSet_(p) {
