@@ -222,36 +222,60 @@ function deleteOptionSet_(p) {
 function saveOrder_(p) {
   const lock=LockService.getScriptLock(); lock.waitLock(10000);
   try {
-    const items=p.items||[];
-    if(!items.length) throw new Error('กรุณาเลือกสินค้า');
+    const branchId=String(p.branchId||'BR001');
+    const branch=rows_('Branches').find(b=>String(b.id)===branchId&&b.active!==false);
+    if(!branch) throw new Error('ไม่พบสาขาที่เลือก');
+    const input=p.items||[];
+    if(!input.length) throw new Error('กรุณาเลือกสินค้า');
     const products=rows_('Products');
-    // ตรวจสต็อกก่อนบันทึกทุกบรรทัด ป้องกันขายเกินจำนวนคงเหลือ
-    const need={};
-    items.forEach(x=>{need[x.productId]=(need[x.productId]||0)+(Number(x.qty)||0);});
-    Object.keys(need).forEach(id=>{
-      const product=products.find(x=>String(x.id)===String(id)&&x.active!==false);
-      if(!product) throw new Error('ไม่พบสินค้าบางรายการ');
-      if(!Number.isInteger(need[id])||need[id]<1) throw new Error('จำนวนสินค้าไม่ถูกต้อง');
-      if(Number(product.stock)<need[id]) throw new Error('สต็อกสินค้า "'+product.name+'" ไม่เพียงพอ (เหลือ '+product.stock+')');
+    const optionSets=rows_('OptionSets').filter(x=>x.active!==false).map(x=>({...x,items:parseJson_(x.items,[])}));
+    const needed={}, normalized=[];
+    input.forEach(x=>{
+      const product=products.find(z=>String(z.id)===String(x.productId)&&z.active!==false&&(z.branchId==='*'||String(z.branchId)===branchId));
+      if(!product) throw new Error('ไม่พบสินค้าบางรายการในสาขานี้');
+      const qty=Number(x.qty);
+      if(!Number.isInteger(qty)||qty<1||qty>99) throw new Error('จำนวนสินค้าไม่ถูกต้อง');
+      needed[product.id]=(needed[product.id]||0)+qty;
+      const allowed=parseJson_(product.options,[]).map(String);
+      const selected=Array.isArray(x.options)?x.options:[];
+      let extra=0;
+      selected.forEach(choice=>{
+        const set=optionSets.find(s=>String(s.id)===String(choice.setId)&&allowed.includes(String(s.id)));
+        if(!set) throw new Error('พบตัวเลือกสินค้าที่ไม่ถูกต้อง');
+        const item=(set.items||[]).find(it=>String(it.name)===String(choice.name));
+        if(!item) throw new Error('ไม่พบตัวเลือก '+String(choice.name||''));
+        extra+=Number(item.price)||0;
+      });
+      const base=Number(product.price)||0;
+      normalized.push({productId:product.id,name:product.name,qty,price:base+extra,note:String(x.note||''),options:selected});
     });
+    Object.keys(needed).forEach(id=>{
+      const product=products.find(x=>String(x.id)===String(id));
+      if(Number(product.stock)<needed[id]) throw new Error('สต็อกสินค้า "'+product.name+'" ไม่เพียงพอ (เหลือ '+product.stock+')');
+    });
+    const settings=settings_(), paymentMode=settings.paymentMode||'manual';
     const id='O'+Date.now()+Utilities.getUuid().slice(0,4);
     const no='A'+String(Date.now()).slice(-5);
-    const subtotal=items.reduce((s,x)=>s+(Number(x.price)||0)*(Number(x.qty)||0),0);
-    const discount=Math.max(0,Number(p.discount)||0), total=Math.max(0,subtotal-discount);
-    const order={id,orderNo:no,branchId:p.branchId||'BR001',channel:p.channel||'หน้าร้าน',
-      tableName:p.tableName||'',customer:p.customer||'',status:'รอรับออเดอร์',
-      paymentStatus:p.paymentMode==='none'?'ไม่ต้องชำระ':'รอชำระ',
-      subtotal,discount,total,note:p.note||'',createdAt:new Date(),createdBy:p.createdBy||'พนักงาน'};
+    const subtotal=normalized.reduce((s,x)=>s+x.price*x.qty,0);
+    const discount=Math.min(subtotal,Math.max(0,Number(p.discount)||0)), total=Math.max(0,subtotal-discount);
+    const order={id,orderNo:no,branchId,channel:p.channel||'หน้าร้าน',
+      tableName:String(p.tableName||'').slice(0,80),customer:String(p.customer||'').slice(0,100),
+      status:'รอรับออเดอร์',paymentStatus:paymentMode==='none'?'ไม่ต้องชำระ':'รอชำระ',
+      subtotal,discount,total,note:String(p.note||'').slice(0,500),
+      createdAt:new Date(),createdBy:String(p.createdBy||'ลูกค้าสแกน QR').slice(0,80)};
     append_('Orders',order);
-    items.forEach(x=>{
-      append_('OrderItems',{id:Utilities.getUuid(),orderId:id,productId:x.productId||'',name:x.name,
-        qty:Number(x.qty)||1,price:Number(x.price)||0,note:x.note||'',options:JSON.stringify(x.options||[])});
-      const prod=products.find(z=>String(z.id)===String(x.productId));
-      if(prod) update_('Products',prod.id,{stock:Number(prod.stock)-Number(x.qty)});
+    normalized.forEach(x=>{
+      append_('OrderItems',{id:Utilities.getUuid(),orderId:id,productId:x.productId,name:x.name,
+        qty:x.qty,price:x.price,note:x.note,options:JSON.stringify(x.options||[])});
     });
-    if(p.paymentMode==='none') append_('Payments',{id:Utilities.getUuid(),orderId:id,method:'ไม่ต้องชำระ',
+    // หักสต็อกครั้งเดียวต่อสินค้า ป้องกันกรณีลูกค้าเพิ่มสินค้าเดียวกันหลายบรรทัด
+    Object.keys(needed).forEach(productId=>{
+      const prod=products.find(z=>String(z.id)===String(productId));
+      if(prod) update_('Products',prod.id,{stock:Number(prod.stock)-needed[productId]});
+    });
+    if(paymentMode==='none') append_('Payments',{id:Utilities.getUuid(),orderId:id,method:'ไม่ต้องชำระ',
       amount:total,slipUrl:'',status:'ยืนยันแล้ว',verifiedBy:'ระบบ',createdAt:new Date()});
-    return{ok:true,id,orderNo:no,total};
+    return{ok:true,id,orderNo:no,total,paymentMode};
   } finally { lock.releaseLock(); }
 }
 function orderStatus_(p){if(!p.id||!p.status)throw new Error('ข้อมูลสถานะไม่ครบ');update_('Orders',p.id,{status:p.status});return{ok:true};}
