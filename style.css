@@ -116,3 +116,6 @@
 button{transition:transform .12s ease,opacity .12s ease,filter .12s ease}
 button:active:not(:disabled){transform:scale(.98);filter:brightness(.96)}
 button:disabled,[aria-busy="true"]{opacity:.68;cursor:wait}
+
+/* Keep the native file picker available to iPad/iPhone Safari without label double-taps. */
+.file-input-hidden{position:absolute!important;width:1px!important;height:1px!important;padding:0!important;margin:-1px!important;overflow:hidden!important;clip:rect(0,0,0,0)!important;white-space:nowrap!important;border:0!important}

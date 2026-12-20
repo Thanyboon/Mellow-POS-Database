@@ -420,15 +420,41 @@ function productModal(p={}) {
     <label>ราคาขาย (บาท)<input id="fPrice" type="number" min="0" step="0.01" value="${p.price??0}"></label>
     <label>ต้นทุน (บาท)<input id="fCost" type="number" min="0" step="0.01" value="${p.cost??0}"></label>
     <label>สต็อกเริ่มต้น / คงเหลือ<input id="fStock" type="number" min="0" step="1" value="${p.stock??100}"></label><label>บาร์โค้ดสินค้า<input id="fBarcode" inputmode="numeric" value="${esc(p.barcode||'')}" placeholder="EAN-13 / UPC / Code 128"></label>
-    <label class="upload-field">รูปภาพเมนู<input id="fImageFile" type="file" accept="image/jpeg,image/png,image/webp"><small>เลือกรูปจาก iPad / มือถือ / คอมพิวเตอร์</small><img id="fImagePreview" class="upload-preview" src="${esc(p.image||'')}" ${p.image?'':'hidden'}><input id="fImage" type="hidden" value="${esc(p.image||'')}"></label>
+    <div class="upload-field"><b>รูปภาพเมนู</b><input id="fImageFile" class="file-input-hidden" type="file" accept="image/jpeg,image/png,image/webp"><button id="chooseProductImage" class="btn secondary" type="button">เลือกรูปภาพจากอุปกรณ์</button><small id="fImageStatus">เลือกรูปเพียงครั้งเดียว ระบบจะอัปโหลดและแสดงตัวอย่างให้อัตโนมัติ</small><img id="fImagePreview" class="upload-preview" src="${esc(p.image||'')}" ${p.image?'':'hidden'}><input id="fImage" type="hidden" value="${esc(p.image||'')}"></div>
   </div><section class="option-assign"><h3>ชุดตัวเลือกที่ใช้กับสินค้านี้</h3><p class="muted">เลือกชุดที่สร้างไว้แล้ว เช่น ระดับความหวาน / ขนาดแก้ว / ท็อปปิง</p>
     <div class="option-checks">${sets.map(s=>`<label class="checkline"><input type="checkbox" class="fOptionSet" value="${esc(s.id)}" ${selected.includes(String(s.id))?'checked':''}><span><b>${esc(s.name)}</b><small>${s.type==='multiple'?'เลือกได้หลายรายการ':'เลือกหนึ่งรายการ'} · ${(s.items||[]).length} ตัวเลือก</small></span></label>`).join('')||'<p class="muted">ยังไม่มีชุดตัวเลือก กด “สร้างชุดตัวเลือกใหม่”</p>'}</div>
     <button class="btn secondary small" id="createOptionFromProduct" type="button">+ สร้างชุดตัวเลือกใหม่</button>
   </section><div class="modal-actions"><button class="btn secondary" id="cancel">ยกเลิก</button><button class="btn" id="saveProduct">บันทึกสินค้า</button></div></div></div>`);
   $('#cancel').onclick=()=>$('#modal').remove();
-  $('#fImageFile').onchange=async e=>{const file=e.target.files?.[0];if(!file)return;try{const url=await uploadImage(file,'product');const imageField=$('#fImage'),preview=$('#fImagePreview');if(!imageField||!preview){toast('อัปโหลดรูปสำเร็จแล้ว กรุณาเปิดสินค้าเดิมอีกครั้งเพื่อบันทึกรูป');return;}imageField.value=url;preview.src=url;preview.hidden=false;toast('อัปโหลดรูปเมนูแล้ว');}catch(err){toast(err.message);}};
+  const imageInput=$('#fImageFile'),chooseImage=$('#chooseProductImage'),imageStatus=$('#fImageStatus'),saveProductButton=$('#saveProduct');
+  let imageUploadInProgress=false;
+  chooseImage.onclick=()=>{ if(!imageUploadInProgress) imageInput.click(); };
+  imageInput.onchange=async e=>{
+    const file=e.currentTarget.files&&e.currentTarget.files[0];
+    if(!file)return;
+    if(imageUploadInProgress)return;
+    imageUploadInProgress=true;
+    chooseImage.disabled=true;saveProductButton.disabled=true;
+    chooseImage.textContent='กำลังอัปโหลดรูป…';imageStatus.textContent='กรุณารอสักครู่ อย่าปิดหน้าต่างนี้';
+    try{
+      const url=await uploadImage(file,'product');
+      const imageField=$('#fImage'),preview=$('#fImagePreview');
+      if(!imageField||!preview)throw new Error('หน้าต่างสินค้าเปลี่ยนไป กรุณาเปิดสินค้าอีกครั้ง');
+      imageField.value=url;preview.src=url;preview.hidden=false;
+      imageStatus.textContent='อัปโหลดสำเร็จแล้ว สามารถบันทึกสินค้าได้';
+      chooseImage.textContent='เปลี่ยนรูปภาพ';toast('อัปโหลดรูปเมนูแล้ว');
+    }catch(err){
+      imageStatus.textContent='อัปโหลดไม่สำเร็จ: '+err.message;
+      chooseImage.textContent='ลองเลือกรูปอีกครั้ง';toast(err.message);
+    }finally{
+      imageUploadInProgress=false;chooseImage.disabled=false;saveProductButton.disabled=false;
+      // Clear the picker value so choosing the same photo again also fires change on iPad/Safari.
+      imageInput.value='';
+    }
+  };
   $('#createOptionFromProduct').onclick=()=>{$('#modal').remove();optionSetsModal();};
   $('#saveProduct').onclick=async()=>{
+    if(imageUploadInProgress)return toast('กรุณารอให้อัปโหลดรูปเสร็จก่อน');
     const btn=$('#saveProduct');
     const stock=Number($('#fStock').value);
     if(!Number.isInteger(stock)||stock<0)return toast('สต็อกต้องเป็นจำนวนเต็มตั้งแต่ 0 ขึ้นไป');
