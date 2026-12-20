@@ -3,8 +3,8 @@
  * อัปเกรดชีตเดิมโดยไม่ลบข้อมูล: รัน upgradeMellowPOS() หนึ่งครั้ง
  */
 const CFG = {
-  VERSION: '1.3.0',
-  SHEETS: ['Settings','Branches','Staff','Products','Orders','OrderItems','Payments','Logs','OptionSets']
+  VERSION: '1.4.0',
+  SHEETS: ['Settings','Branches','Staff','Products','Orders','OrderItems','Payments','Logs','OptionSets','CostRecipes']
 };
 
 function setupMellowPOS() {
@@ -32,7 +32,8 @@ function upgradeMellowPOS() {
     OrderItems:['id','orderId','productId','name','qty','price','note','options'],
     Payments:['id','orderId','method','amount','slipUrl','status','verifiedBy','createdAt'],
     Logs:['id','action','detail','user','branchId','createdAt'],
-    OptionSets:['id','name','type','required','minSelect','maxSelect','items','active','createdAt']
+    OptionSets:['id','name','type','required','minSelect','maxSelect','items','active','createdAt'],
+    CostRecipes:['id','branchId','name','ingredients','servings','packCost','otherCost','targetFoodCost','createdAt','updatedAt','active']
   };
 
   Object.keys(headers).forEach(name => {
@@ -107,6 +108,8 @@ function doGet(e) {
 
 function route_(action,p) {
   if (action==='bootstrap') return bootstrap_(p);
+  if (action==='saveCostRecipe') return saveCostRecipe_(p);
+  if (action==='deleteCostRecipe') return deleteCostRecipe_(p);
   if (action==='saveOrder') return saveOrder_(p);
   if (action==='orderStatus') return orderStatus_(p);
   if (action==='saveProduct') return saveProduct_(p);
@@ -158,7 +161,8 @@ function bootstrap_(p) {
     products:rows_('Products').filter(x=>x.active!==false&&(x.branchId==='*'||x.branchId===branch)),
     // อ่านเฉพาะ 100 ออเดอร์ล่าสุด ไม่ดึงประวัติรายการสินค้า/การชำระทั้งหมดทุกครั้ง
     orders:lastRows_('Orders',100).filter(x=>x.branchId===branch).reverse(),
-    optionSets:rows_('OptionSets').filter(x=>x.active!==false).map(x=>({...x,items:parseJson_(x.items,[])}))
+    optionSets:rows_('OptionSets').filter(x=>x.active!==false).map(x=>({...x,items:parseJson_(x.items,[])})),
+    costRecipes:rows_('CostRecipes').filter(x=>x.active!==false && (x.branchId==='*'||x.branchId===branch)).map(x=>({...x,ingredients:parseJson_(x.ingredients,[])}))
   };
 }
 function lastRows_(name,limit) {
@@ -337,4 +341,36 @@ function imageUploadStatus_(p) {
   const id=String(p.uploadId||'');
   const raw=CacheService.getScriptCache().get('mellow_image_status_'+id);
   return raw?JSON.parse(raw):{ok:true,pending:true};
+}
+
+
+/** บันทึกสูตรคำนวณต้นทุนลง Google Sheets */
+function saveCostRecipe_(p) {
+  const name=String(p.name||'').trim();
+  if(!name) throw new Error('กรุณาตั้งชื่อสูตร');
+  const ingredients=(p.ingredients||[]).map(x=>({
+    name:String(x.name||'').trim(),
+    qty:Math.max(0,Number(x.qty)||0),
+    unitCost:Math.max(0,Number(x.unitCost)||0)
+  })).filter(x=>x.name);
+  if(!ingredients.length) throw new Error('กรุณาเพิ่มวัตถุดิบอย่างน้อย 1 รายการ');
+  const servings=Math.max(1,Number(p.servings)||1);
+  const target=Math.min(100,Math.max(1,Number(p.targetFoodCost)||30));
+  const id=p.id||'CR'+Utilities.getUuid().slice(0,10);
+  const old=p.id?rows_('CostRecipes').find(x=>String(x.id)===String(p.id)):null;
+  const obj={
+    id,branchId:p.branchId||'BR001',name,
+    ingredients:JSON.stringify(ingredients),servings,
+    packCost:Math.max(0,Number(p.packCost)||0),
+    otherCost:Math.max(0,Number(p.otherCost)||0),
+    targetFoodCost:target,createdAt:old?.createdAt||new Date(),
+    updatedAt:new Date(),active:true
+  };
+  if(old) update_('CostRecipes',id,obj); else append_('CostRecipes',obj);
+  return {ok:true,id};
+}
+function deleteCostRecipe_(p) {
+  if(!p.id) throw new Error('ไม่พบสูตรที่ต้องการลบ');
+  update_('CostRecipes',p.id,{active:false});
+  return {ok:true};
 }

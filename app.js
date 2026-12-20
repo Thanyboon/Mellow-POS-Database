@@ -41,8 +41,8 @@ function productsHTML(){const sets=state.data.optionSets||[];return `<div class=
 function reportsHTML(){const rows=state.data.orders||[],sum=rows.reduce((s,o)=>s+Number(o.total||0),0);return `<div class="stats"><div class="stat"><span>ยอดขายในรายการที่โหลด</span><strong>${money(sum)}</strong></div><div class="stat"><span>จำนวนบิล</span><strong>${rows.length}</strong></div><div class="stat"><span>ยอดเฉลี่ยต่อบิล</span><strong>${money(rows.length?sum/rows.length:0)}</strong></div><div class="stat"><span>สาขาที่เลือก</span><strong>${esc(state.data.branches.find(b=>b.id===state.branch)?.name||'')}</strong></div></div><div class="panel"><h2>สรุปยอดขายตามออเดอร์ล่าสุด</h2><p class="muted">ข้อมูลชุดนี้คำนวณจากออเดอร์ 100 รายการล่าสุดของสาขาที่เลือก</p><div class="table-wrap"><table><thead><tr><th>เลขที่</th><th>วันที่</th><th>ช่องทาง</th><th>ยอดสุทธิ</th></tr></thead><tbody>${rows.map(o=>`<tr><td>${esc(o.orderNo)}</td><td>${new Date(o.createdAt).toLocaleString('th-TH')}</td><td>${esc(o.channel)}</td><td>${money(o.total)}</td></tr>`).join('')}</tbody></table></div></div>`;}
 function costingHTML(){
   return `<div class="costing-wrap">
-    <div class="panel cost-intro"><h2>เครื่องคำนวณต้นทุนเมนู</h2><p class="muted">คำนวณต้นทุนวัตถุดิบต่อสูตร ต้นทุนต่อจาน และราคาขายแนะนำจากเปอร์เซ็นต์ต้นทุนอาหาร</p></div>
-    <div class="panel"><div class="toolbar cost-toolbar"><h2 style="margin:auto auto auto 0">วัตถุดิบในสูตร</h2><button class="btn secondary" id="addIngredient">+ เพิ่มวัตถุดิบ</button></div>
+    <div class="panel cost-intro"><h2>เครื่องคำนวณต้นทุนเมนู</h2><p class="muted">คำนวณต้นทุนวัตถุดิบต่อสูตร ต้นทุนต่อจาน และราคาขายแนะนำ พร้อมบันทึกสูตรไว้ใน Google Sheets เพื่อเปิดใช้ข้ามอุปกรณ์</p><div class="toolbar cost-recipe-toolbar"><select id="savedCostRecipe" class="field"><option value="">เลือกสูตรที่บันทึกไว้</option>${(state.data.costRecipes||[]).map(r=>`<option value="${esc(r.id)}">${esc(r.name)}</option>`).join('')}</select><button class="btn secondary" id="loadCostRecipe" type="button">เปิดสูตร</button><button class="btn" id="saveCostRecipe" type="button">บันทึกสูตร</button></div></div>
+    <div class="panel"><div class="form-grid cost-recipe-name"><label>ชื่อสูตร / ชื่อเมนู<input id="costRecipeName" placeholder="เช่น ลาเต้เย็น 16 oz"></label></div><div class="toolbar cost-toolbar"><h2 style="margin:auto auto auto 0">วัตถุดิบในสูตร</h2><button class="btn secondary" id="addIngredient">+ เพิ่มวัตถุดิบ</button></div>
       <div class="table-wrap"><table class="cost-table"><thead><tr><th>วัตถุดิบ</th><th>ปริมาณที่ใช้</th><th>ต้นทุนต่อหน่วย (บาท)</th><th>ต้นทุนรวม</th><th></th></tr></thead><tbody id="ingredientRows">
       ${[['เมล็ดกาแฟ',18,0.8],['นมสด',150,0.12],['น้ำเชื่อม',10,0.15]].map((x,i)=>costIngredientRow(...x,i)).join('')}
       </tbody></table></div>
@@ -74,6 +74,50 @@ function calculateCost(){
   if($('#suggestPrice'))$('#suggestPrice').textContent=money(price);
   if($('#grossProfit'))$('#grossProfit').textContent=money(profit);
 }
+function readCostForm(){
+  return {
+    name:($('#costRecipeName')?.value||'').trim(),
+    ingredients:[...document.querySelectorAll('.ingredient-row')].map(r=>({
+      name:r.querySelector('.cost-name').value.trim(),
+      qty:Number(r.querySelector('.cost-qty').value)||0,
+      unitCost:Number(r.querySelector('.cost-unit').value)||0
+    })).filter(x=>x.name),
+    servings:Number($('#costServings')?.value)||1,
+    packCost:Number($('#packCost')?.value)||0,
+    otherCost:Number($('#otherCost')?.value)||0,
+    targetFoodCost:Number($('#targetFoodCost')?.value)||30
+  };
+}
+function applyCostRecipe(recipe){
+  if(!recipe)return;
+  $('#costRecipeName').value=recipe.name||'';
+  $('#ingredientRows').innerHTML=(recipe.ingredients||[]).map((x,i)=>costIngredientRow(x.name,x.qty,x.unitCost,i)).join('');
+  $('#costServings').value=recipe.servings||1;
+  $('#packCost').value=recipe.packCost||0;
+  $('#otherCost').value=recipe.otherCost||0;
+  $('#targetFoodCost').value=recipe.targetFoodCost||30;
+  calculateCost();
+}
+async function saveCostRecipe(){
+  const recipe=readCostForm();
+  if(!recipe.name)return toast('กรุณาตั้งชื่อสูตรก่อนบันทึก');
+  if(!recipe.ingredients.length)return toast('กรุณาเพิ่มวัตถุดิบอย่างน้อย 1 รายการ');
+  try{
+    const id=$('#savedCostRecipe')?.value||'';
+    const result=await api('saveCostRecipe',{...recipe,id:id||undefined,branchId:state.branch});
+    await load({silent:true});
+    const select=$('#savedCostRecipe');
+    if(select){select.innerHTML='<option value="">เลือกสูตรที่บันทึกไว้</option>'+(state.data.costRecipes||[]).map(r=>`<option value="${esc(r.id)}">${esc(r.name)}</option>`).join('');select.value=result.id;}
+    toast('บันทึกสูตรลง Google Sheets แล้ว');
+  }catch(e){toast('บันทึกสูตรไม่สำเร็จ: '+e.message);}
+}
+async function loadCostRecipe(){
+  const id=$('#savedCostRecipe')?.value;
+  if(!id)return toast('เลือกสูตรที่ต้องการเปิดก่อน');
+  const recipe=(state.data.costRecipes||[]).find(r=>String(r.id)===String(id));
+  if(recipe)applyCostRecipe(recipe);
+  else toast('ไม่พบสูตรนี้ กรุณาซิงค์ข้อมูล');
+}
 async function uploadImage(file,purpose){
   if(!/^image\/(jpeg|png|webp)$/.test(file.type))throw new Error('กรุณาเลือกรูป JPG, PNG หรือ WEBP');
   if(file.size>12*1024*1024)throw new Error('ไฟล์ต้นฉบับต้องไม่เกิน 12 MB');
@@ -90,6 +134,7 @@ async function uploadImage(file,purpose){
   if(base64.length>3400000)throw new Error('รูปหลังย่อแล้วยังใหญ่เกิน 2.5 MB กรุณาเลือกรูปที่เล็กลง');
   const uploadId='IMG'+Date.now().toString(36)+Math.random().toString(36).slice(2,12);
   // ส่งเป็น POST แบบ no-cors; อ่านผลจากสถานะที่ Apps Script เก็บไว้แล้วค่อยดึงด้วย JSONP
+  toast('กำลังอัปโหลดรูปภาพ…');
   await fetch(state.api,{method:'POST',mode:'no-cors',headers:{'Content-Type':'text/plain;charset=UTF-8'},
     body:JSON.stringify({action:'imageUploadDirect',payload:{uploadId,name:file.name,mimeType:blob.type,purpose,base64}})});
   for(let i=0;i<40;i++){
@@ -104,6 +149,8 @@ async function uploadImage(file,purpose){
 function settingsHTML(){const s=state.data.settings||{};return `<div class="panel"><h2>ตั้งค่าร้านและการชำระเงิน</h2><div class="notice">การแก้ไขข้อมูลจะบันทึกลง Google Sheets กลางของร้าน</div><div class="form-grid"><label>ชื่อร้าน<input id="shopName" value="${esc(s.shopName||'')}"></label><label>รูปแบบชำระเงิน<select id="paymentMode"><option value="manual" ${s.paymentMode==='manual'?'selected':''}>ตรวจสอบสลิปโดยพนักงาน</option><option value="none" ${s.paymentMode==='none'?'selected':''}>ไม่ต้องยืนยันชำระในระบบ</option></select></label><label>เลขพร้อมเพย์<input id="promptPayId" value="${esc(s.promptPayId||'')}" placeholder="เบอร์โทรหรือเลขบัตรประชาชน"></label><label>ชื่อบัญชี<input id="promptPayName" value="${esc(s.promptPayName||'')}"></label><label class="upload-field">รูป QR พร้อมเพย์<input id="promptPayQRFile" type="file" accept="image/jpeg,image/png,image/webp"><small>เลือกรูป QR จากอุปกรณ์ได้โดยตรง ไม่ต้องแปลงเป็นลิงก์</small><img id="promptPayQRPreview" class="upload-preview" src="${esc(s.promptPayQR||'')}" ${s.promptPayQR?'':'hidden'}><input id="promptPayQR" type="hidden" value="${esc(s.promptPayQR||'')}"></label><label>ข้อความท้ายใบเสร็จ<input id="receiptFooter" value="${esc(s.receiptFooter||'ขอบคุณที่ใช้บริการ')}"></label></div><button class="btn" id="saveSettings" style="margin-top:15px">บันทึกการตั้งค่า</button><hr style="border:0;border-top:1px solid var(--line);margin:22px 0"><h2>จัดการสาขา</h2><div class="toolbar"><input class="field" id="branchName" placeholder="ชื่อสาขาใหม่"><button class="btn" id="addBranch">เพิ่มสาขา</button></div><h2>เพิ่มพนักงาน</h2><div class="form-grid"><label>ชื่อพนักงาน<input id="staffName"></label><label>PIN 4–6 หลัก<input id="staffPin" maxlength="6"></label><label>ตำแหน่ง<select id="staffRole"><option value="cashier">แคชเชียร์</option><option value="kitchen">ครัว</option><option value="manager">ผู้จัดการ</option></select></label></div><button class="btn" id="addStaff" style="margin-top:12px">เพิ่มพนักงาน</button><hr style="border:0;border-top:1px solid var(--line);margin:22px 0"><h2>การเชื่อมต่อระบบ</h2><label class="api-setting-label">Apps Script Web App URL<input id="apiUrlSetting" value="${esc(state.api)}" placeholder="https://script.google.com/macros/s/.../exec"></label><div class="toolbar"><button class="btn secondary" id="saveApiUrl">บันทึก URL</button><button class="btn danger small" id="disconnect">ตัดการเชื่อมต่อ</button></div><p class="muted">บันทึกไว้ในอุปกรณ์นี้แล้ว ไม่ต้องกรอกใหม่เมื่อเปิดแอปครั้งถัดไป</p></div>`;}
 function wire(){
   $('#addIngredient')?.addEventListener('click',()=>{ $('#ingredientRows').insertAdjacentHTML('beforeend',costIngredientRow());calculateCost(); });
+  $('#saveCostRecipe')?.addEventListener('click',saveCostRecipe);
+  $('#loadCostRecipe')?.addEventListener('click',loadCostRecipe);
   $('#ingredientRows')?.addEventListener('input',calculateCost);
   $('#ingredientRows')?.addEventListener('click',e=>{if(e.target.classList.contains('remove-ingredient')){e.target.closest('tr').remove();calculateCost();}});
   ['costServings','targetFoodCost','packCost','otherCost'].forEach(id=>$('#'+id)?.addEventListener('input',calculateCost));

@@ -67,3 +67,15 @@
   .nav button{min-width:0;font-size:15px}
   .nav button span{font-size:8px;white-space:nowrap}
 }
+
+/* MELLOW POS 1.4 — เครื่องมือคำนวณต้นทุน */
+.cost-recipe-toolbar{margin-top:12px;align-items:center}
+.cost-recipe-toolbar .field{flex:1;min-width:180px}
+.cost-recipe-name{margin-bottom:12px}
+.cost-recipe-name label{display:grid;gap:6px;color:var(--muted);font-size:13px}
+.cost-recipe-name input{padding:11px;border:1px solid var(--line);border-radius:10px;background:#fff;color:var(--ink)}
+.nav button[data-page="costing"]{background:#ffffff12;border:1px solid #ffffff22}
+.nav button[data-page="costing"].active{background:#ffffff2b}
+@media(max-width:950px) and (min-width:681px){
+  .nav button[data-page="costing"] span{display:inline!important}
+}
