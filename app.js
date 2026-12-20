@@ -459,8 +459,21 @@ function productModal(p={}) {
     const stock=Number($('#fStock').value);
     if(!Number.isInteger(stock)||stock<0)return toast('สต็อกต้องเป็นจำนวนเต็มตั้งแต่ 0 ขึ้นไป');
     const optionSetIds=[...document.querySelectorAll('.fOptionSet:checked')].map(x=>x.value);
-    await withBusy(btn,async()=>{try{await api('saveProduct',{id:p.id,name:$('#fName').value,category:$('#fCat').value,price:$('#fPrice').value,cost:$('#fCost').value,stock,barcode:$('#fBarcode').value.trim(),image:$('#fImage').value,branchId:'*',optionSetIds});$('#modal').remove();toast('บันทึกสินค้าแล้ว');load({silent:true});}
-    catch(e){toast(e.message);}},'กำลังบันทึก…');
+    await withBusy(btn,async()=>{
+      try{
+        const payload={id:p.id,name:$('#fName').value.trim(),category:$('#fCat').value.trim()||'ทั่วไป',price:Number($('#fPrice').value),cost:Number($('#fCost').value),stock,barcode:$('#fBarcode').value.trim(),image:$('#fImage').value,branchId:'*',optionSetIds};
+        const result=await api('saveProduct',payload);
+        // Update the visible product list immediately; do not wait for a full bootstrap round-trip.
+        const saved={...p,...payload,id:result.id||p.id,active:true};
+        const index=state.data.products.findIndex(x=>String(x.id)===String(saved.id));
+        if(index>=0)state.data.products[index]=saved;else state.data.products.push(saved);
+        $('#modal')?.remove();
+        render();
+        toast('บันทึกสินค้าแล้ว · แสดงผลทันที');
+        // Reconcile with Google Sheets in the background. A failed refresh must not undo the saved UI.
+        load({silent:true}).catch(()=>{});
+      }catch(e){toast('บันทึกสินค้าไม่สำเร็จ: '+e.message);}
+    },'กำลังบันทึก…');
   };
 }
 function optionSetsModal(editId=null) {

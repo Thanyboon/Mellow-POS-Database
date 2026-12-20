@@ -160,15 +160,17 @@ function append_(name,obj) {
 function update_(name,id,obj) {
   const sh=db_().getSheetByName(name);
   if(!sh || sh.getLastRow()<2) return false;
-  const values=sh.getDataRange().getValues(), headers=values[0], idCol=headers.indexOf('id');
+  const headers=sh.getRange(1,1,1,sh.getLastColumn()).getValues()[0];
+  const idCol=headers.indexOf('id');
   if(idCol<0) return false;
-  for(let r=1;r<values.length;r++) if(String(values[r][idCol])===String(id)) {
-    const row=values[r].slice();
-    headers.forEach((key,c)=>{if(Object.prototype.hasOwnProperty.call(obj,key)) row[c]=obj[key];});
-    sh.getRange(r+1,1,1,headers.length).setValues([row]);
-    return true;
-  }
-  return false;
+  // Search only the ID column; avoid loading every cell in a large sheet for one edit.
+  const hit=sh.getRange(2,idCol+1,sh.getLastRow()-1,1).createTextFinder(String(id)).matchEntireCell(true).findNext();
+  if(!hit) return false;
+  const rowNo=hit.getRow();
+  const row=sh.getRange(rowNo,1,1,headers.length).getValues()[0];
+  headers.forEach((key,c)=>{if(Object.prototype.hasOwnProperty.call(obj,key)) row[c]=obj[key];});
+  sh.getRange(rowNo,1,1,headers.length).setValues([row]);
+  return true;
 }
 function settings_(){return Object.fromEntries(rows_('Settings').map(x=>[x.key,x.value]));}
 
