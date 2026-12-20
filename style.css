@@ -109,3 +109,5 @@
 @media(max-width:600px){.track-step small{font-size:9px}.kitchen-toolbar{align-items:flex-start;flex-direction:column}}
 
 .kitchen-actions{display:grid;grid-template-columns:1fr 1fr;gap:7px;margin-top:8px}.kitchen-actions .btn{white-space:nowrap}@media(max-width:380px){.kitchen-actions{grid-template-columns:1fr}}
+/* MELLOW POS v2.1 — barcode camera scanner */
+.barcode-video{display:block;width:100%;max-height:42vh;min-height:180px;object-fit:cover;background:#101a16;border-radius:14px;margin:12px 0}

@@ -3,7 +3,7 @@
  * อัปเกรดชีตเดิมโดยไม่ลบข้อมูล: รัน upgradeMellowPOS() หนึ่งครั้ง
  */
 const CFG = {
-  VERSION: '2.0.0',
+  VERSION: '2.1.0',
   SHEETS: ['Settings','Branches','Staff','Products','Orders','OrderItems','Payments','Logs','OptionSets','CostRecipes','TableQRs']
 };
 
@@ -27,7 +27,7 @@ function upgradeMellowPOS() {
     Settings:['key','value'],
     Branches:['id','name','active'],
     Staff:['id','name','pin','role','branchId','active'],
-    Products:['id','name','category','price','cost','stock','image','active','branchId','options'],
+    Products:['id','name','category','price','cost','stock','image','active','branchId','options','barcode'],
     Orders:['id','orderNo','branchId','channel','tableName','customer','status','paymentStatus','subtotal','discount','total','note','createdAt','createdBy','slipUrl','trackingToken','statusUpdatedAt'],
     OrderItems:['id','orderId','productId','name','qty','price','note','options'],
     Payments:['id','orderId','method','amount','slipUrl','status','verifiedBy','createdAt'],
@@ -194,7 +194,7 @@ function saveProduct_(p) {
   optionSetIds.forEach(id=>{if(!valid.has(id)) throw new Error('พบชุดตัวเลือกที่ไม่มีอยู่ กรุณาโหลดหน้าใหม่');});
   const id=p.id||'P'+Utilities.getUuid().slice(0,8);
   const obj={id,name:String(p.name).trim(),category:String(p.category||'ทั่วไป').trim(),price,cost,stock,
-    image:p.image||'',active:true,branchId:p.branchId||'*',options:JSON.stringify(optionSetIds)};
+    image:p.image||'',active:true,branchId:p.branchId||'*',options:JSON.stringify(optionSetIds),barcode:String(p.barcode||'').trim()};
   if(p.id) { if(!update_('Products',id,obj)) throw new Error('ไม่พบสินค้าเดิม'); }
   else append_('Products',obj);
   return {ok:true,id};
