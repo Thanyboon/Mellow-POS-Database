@@ -157,7 +157,7 @@ function qrImageUrl(table,size=220){
 function renderSavedTableQRs(){
  const tables=state.data.tableQRs||[];
  if(!tables.length)return '<div class="muted qr-empty">ยังไม่มีโต๊ะที่บันทึกไว้ เพิ่มโต๊ะด้านบนได้เลย</div>';
- return tables.map(t=>`<article class="saved-qr-card" data-table-qr-card="${esc(t.id)}"><img src="${qrImageUrl(t.tableName,220)}" alt="QR ${esc(t.tableName)}" loading="lazy"><div class="saved-qr-info"><b>${esc(t.tableName)}</b><small>${esc(state.data.branches.find(b=>String(b.id)===String(t.branchId))?.name||'สาขาปัจจุบัน')}</small><input class="field" readonly value="${esc(customerOrderUrl(t.tableName))}"><div class="toolbar"><button class="btn secondary small" data-copy-table-qr="${esc(t.id)}">คัดลอกลิงก์</button><button class="btn secondary small" data-rename-table-qr="${esc(t.id)}">เปลี่ยนชื่อ</button><button class="btn danger small" data-delete-table-qr="${esc(t.id)}">ลบ</button></div></div></article>`).join('');
+ return tables.map(t=>`<article class="saved-qr-card" data-table-qr-card="${esc(t.id)}"><img src="${qrImageUrl(t.tableName,220)}" alt="QR ${esc(t.tableName)}" loading="lazy"><div class="saved-qr-info"><b>${esc(t.tableName)}</b><small>${esc(state.data.branches.find(b=>String(b.id)===String(t.branchId))?.name||'สาขาปัจจุบัน')}</small><input class="field" readonly value="${esc(customerOrderUrl(t.tableName))}"><div class="toolbar"><button class="btn secondary small" data-download-table-qr="${esc(t.id)}">ดาวน์โหลด PNG</button><button class="btn secondary small" data-copy-table-qr="${esc(t.id)}">คัดลอกลิงก์</button><button class="btn secondary small" data-rename-table-qr="${esc(t.id)}">เปลี่ยนชื่อ</button><button class="btn danger small" data-delete-table-qr="${esc(t.id)}">ลบ</button></div></div></article>`).join('');
 }
 async function refreshTableQRs(){
  await load({silent:true});
@@ -165,7 +165,27 @@ async function refreshTableQRs(){
  const count=$('.qr-list-head .muted');if(count)count.textContent=(state.data.tableQRs||[]).length+' โต๊ะ';
  wireTableQRCardActions();
 }
+async function downloadTableQR(table){
+ const url=qrImageUrl(table.tableName,800);
+ const filename='MELLOW-'+String(table.tableName).replace(/[^\wก-๙-]+/g,'_')+'.png';
+ try{
+  const response=await fetch(url,{mode:'cors'});
+  if(!response.ok)throw new Error('ดาวน์โหลดรูป QR ไม่สำเร็จ');
+  const blob=await response.blob();
+  const objectUrl=URL.createObjectURL(blob),a=document.createElement('a');
+  a.href=objectUrl;a.download=filename;document.body.appendChild(a);a.click();a.remove();
+  setTimeout(()=>URL.revokeObjectURL(objectUrl),1500);
+  toast('ดาวน์โหลด QR '+table.tableName+' แล้ว');
+ }catch(e){
+  // หากบริการ QR ไม่อนุญาต CORS ให้เปิดภาพแทน เพื่อให้บันทึกภาพจากเมนูแชร์/บันทึกรูปได้
+  window.open(url,'_blank','noopener');
+  toast('เปิดรูป QR แล้ว กดค้างที่รูปเพื่อบันทึกลงเครื่อง');
+ }
+}
 function wireTableQRCardActions(){
+ document.querySelectorAll('[data-download-table-qr]').forEach(b=>b.onclick=()=>{
+  const t=(state.data.tableQRs||[]).find(x=>String(x.id)===b.dataset.downloadTableQr);if(t)downloadTableQR(t);
+ });
  document.querySelectorAll('[data-copy-table-qr]').forEach(b=>b.onclick=async()=>{
   const t=(state.data.tableQRs||[]).find(x=>String(x.id)===b.dataset.copyTableQr);if(!t)return;
   try{await navigator.clipboard.writeText(customerOrderUrl(t.tableName));toast('คัดลอกลิงก์ '+t.tableName+' แล้ว');}catch(e){toast('อุปกรณ์ไม่อนุญาตให้คัดลอก');}
@@ -194,7 +214,7 @@ function settingsHTML(){const s=state.data.settings||{};return `<div class="pane
   <h3>เพิ่มหลายโต๊ะ</h3>
   <div class="toolbar"><input class="field" id="qrRangeFrom" type="number" min="1" max="500" value="1" aria-label="โต๊ะเริ่มต้น"><span>ถึง</span><input class="field" id="qrRangeTo" type="number" min="1" max="500" value="10" aria-label="โต๊ะสุดท้าย"><button class="btn secondary" id="makeQRRange">สร้างชื่อโต๊ะ</button></div>
   <label class="qr-names-label">หรือพิมพ์ชื่อโต๊ะเอง (หนึ่งชื่อต่อหนึ่งบรรทัด)<textarea id="qrTableNames" rows="4" placeholder="โต๊ะ 01&#10;โต๊ะ 02&#10;โต๊ะ 03&#10;หน้าร้าน"></textarea></label>
-  <div class="toolbar"><button class="btn" id="saveManyQR">บันทึกโต๊ะทั้งหมด</button><button class="btn secondary" id="printAllQR">พิมพ์ QR ทั้งหมด</button></div>
+  <div class="toolbar"><button class="btn" id="saveManyQR">บันทึกโต๊ะทั้งหมด</button><button class="btn secondary" id="printAllQR">พิมพ์ QR ทั้งหมด</button><button class="btn secondary" id="downloadAllQR">ดาวน์โหลด QR ทั้งหมด</button></div>
  </div>
  <div class="qr-list-head"><h3>โต๊ะที่บันทึกไว้</h3><span class="muted">${(state.data.tableQRs||[]).length} โต๊ะ</span></div>
  <div id="savedTableQRs" class="saved-table-qrs">${renderSavedTableQRs()}</div>
@@ -217,6 +237,11 @@ function wire(){
     }catch(e){toast('บันทึกโต๊ะไม่สำเร็จ: '+e.message);}
   });
   $('#printAllQR')?.addEventListener('click',printAllTableQRs);
+  $('#downloadAllQR')?.addEventListener('click',async()=>{
+    const tables=state.data.tableQRs||[];if(!tables.length)return toast('ยังไม่มี QR ที่บันทึกไว้');
+    if(!confirm('ดาวน์โหลดรูป QR จำนวน '+tables.length+' รูปหรือไม่?'))return;
+    for(const t of tables){await downloadTableQR(t);await new Promise(r=>setTimeout(r,350));}
+  });
   wireTableQRCardActions();
 
   $('#addIngredient')?.addEventListener('click',()=>{ $('#ingredientRows').insertAdjacentHTML('beforeend',costIngredientRow());calculateCost(); });
