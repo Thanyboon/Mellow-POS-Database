@@ -3,7 +3,7 @@
  * อัปเกรดชีตเดิมโดยไม่ลบข้อมูล: รัน upgradeMellowPOS() หนึ่งครั้ง
  */
 const CFG = {
-  VERSION: '2.1.0',
+  VERSION: '2.2.0',
   SHEETS: ['Settings','Branches','Staff','Products','Orders','OrderItems','Payments','Logs','OptionSets','CostRecipes','TableQRs']
 };
 
@@ -149,9 +149,14 @@ function append_(name,obj) {
   sh.appendRow(h.map(k=>obj[k]===undefined?'':obj[k]));
 }
 function update_(name,id,obj) {
-  const sh=db_().getSheetByName(name), v=sh.getDataRange().getValues(), h=v[0], ix=h.indexOf('id');
-  for(let r=1;r<v.length;r++) if(String(v[r][ix])===String(id)) {
-    h.forEach((k,c)=>{if(obj[k]!==undefined) sh.getRange(r+1,c+1).setValue(obj[k]);});
+  const sh=db_().getSheetByName(name);
+  if(!sh || sh.getLastRow()<2) return false;
+  const values=sh.getDataRange().getValues(), headers=values[0], idCol=headers.indexOf('id');
+  if(idCol<0) return false;
+  for(let r=1;r<values.length;r++) if(String(values[r][idCol])===String(id)) {
+    const row=values[r].slice();
+    headers.forEach((key,c)=>{if(Object.prototype.hasOwnProperty.call(obj,key)) row[c]=obj[key];});
+    sh.getRange(r+1,1,1,headers.length).setValues([row]);
     return true;
   }
   return false;
@@ -300,8 +305,16 @@ function trackOrder_(p){
   return{ok:true,order:{orderNo:o.orderNo,status:o.status,paymentStatus:o.paymentStatus,tableName:o.tableName,total:o.total,createdAt:o.createdAt,statusUpdatedAt:o.statusUpdatedAt}};
 }
 function saveSettings_(p) {
-  const sh=db_().getSheetByName('Settings'),v=sh.getDataRange().getValues();
-  Object.keys(p).forEach(k=>{let found=false;for(let i=1;i<v.length;i++)if(v[i][0]===k){sh.getRange(i+1,2).setValue(p[k]);found=true;break;}if(!found)sh.appendRow([k,p[k]]);});
+  const sh=db_().getSheetByName('Settings'), v=sh.getDataRange().getValues();
+  const index=new Map();
+  for(let i=1;i<v.length;i++) index.set(String(v[i][0]),i);
+  const append=[];
+  Object.keys(p).forEach(k=>{
+    if(index.has(k)) v[index.get(k)][1]=p[k];
+    else append.push([k,p[k]]);
+  });
+  if(v.length>1) sh.getRange(2,1,v.length-1,Math.max(2,sh.getLastColumn())).setValues(v.slice(1).map(r=>{const row=r.slice();while(row.length<Math.max(2,sh.getLastColumn()))row.push('');return row;}));
+  if(append.length) sh.getRange(sh.getLastRow()+1,1,append.length,2).setValues(append);
   return{ok:true};
 }
 function addBranch_(p){if(!p.name)throw new Error('กรุณาระบุชื่อสาขา');const id='BR'+Date.now().toString().slice(-6);append_('Branches',{id,name:p.name,active:true});return{ok:true,id};}

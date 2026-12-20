@@ -111,3 +111,8 @@
 .kitchen-actions{display:grid;grid-template-columns:1fr 1fr;gap:7px;margin-top:8px}.kitchen-actions .btn{white-space:nowrap}@media(max-width:380px){.kitchen-actions{grid-template-columns:1fr}}
 /* MELLOW POS v2.1 — barcode camera scanner */
 .barcode-video{display:block;width:100%;max-height:42vh;min-height:180px;object-fit:cover;background:#101a16;border-radius:14px;margin:12px 0}
+
+/* v2.2: immediate feedback for slow network actions */
+button{transition:transform .12s ease,opacity .12s ease,filter .12s ease}
+button:active:not(:disabled){transform:scale(.98);filter:brightness(.96)}
+button:disabled,[aria-busy="true"]{opacity:.68;cursor:wait}
