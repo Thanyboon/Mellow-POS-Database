@@ -387,8 +387,7 @@ function imageUploadFinish_(p) {
   const bytes=Utilities.base64Decode(chunks.join(''));
   if(bytes.length>2500000) throw new Error('รูปภาพมีขนาดใหญ่เกิน 2.5 MB');
   const blob=Utilities.newBlob(bytes,meta.mime,meta.name);
-  const file=DriveApp.createFile(blob);
-  file.setSharing(DriveApp.Access.ANYONE_WITH_LINK,DriveApp.Permission.VIEW);
+  const file=mellowImageFolder_().createFile(blob);
   const fileId=file.getId();
   const url='https://drive.google.com/thumbnail?id='+fileId+'&sz=w1600';
   if(meta.purpose==='promptPayQR'){
@@ -405,6 +404,30 @@ function imageUploadFinish_(p) {
 }
 
 
+
+/** Shared image folder: configure public-link permission once, not for every image. */
+function mellowImageFolder_() {
+  const props = PropertiesService.getScriptProperties();
+  let folderId = props.getProperty('MELLOW_POS_IMAGE_FOLDER_ID');
+  if (folderId) {
+    try { return DriveApp.getFolderById(folderId); }
+    catch (e) { props.deleteProperty('MELLOW_POS_IMAGE_FOLDER_ID'); }
+  }
+  const lock = LockService.getScriptLock();
+  lock.waitLock(10000);
+  try {
+    folderId = props.getProperty('MELLOW_POS_IMAGE_FOLDER_ID');
+    if (folderId) {
+      try { return DriveApp.getFolderById(folderId); }
+      catch (e) { props.deleteProperty('MELLOW_POS_IMAGE_FOLDER_ID'); }
+    }
+    const folder = DriveApp.createFolder('MELLOW POS Images');
+    folder.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
+    props.setProperty('MELLOW_POS_IMAGE_FOLDER_ID', folder.getId());
+    return folder;
+  } finally { lock.releaseLock(); }
+}
+
 /** อัปโหลดภาพด้วย POST body เพื่อหลีกเลี่ยงข้อจำกัดความยาว URL */
 function saveImageDirect_(p) {
   const id=String(p.uploadId||'');
@@ -416,8 +439,7 @@ function saveImageDirect_(p) {
   const bytes=Utilities.base64Decode(base64);
   if(bytes.length>2500000) throw new Error('รูปภาพมีขนาดใหญ่เกิน 2.5 MB');
   const name=String(p.name||'mellow-image').replace(/[^\wก-๙.-]/g,'_').slice(0,90);
-  const file=DriveApp.createFile(Utilities.newBlob(bytes,mime,name));
-  file.setSharing(DriveApp.Access.ANYONE_WITH_LINK,DriveApp.Permission.VIEW);
+  const file=mellowImageFolder_().createFile(Utilities.newBlob(bytes,mime,name));
   const url='https://drive.google.com/thumbnail?id='+file.getId()+'&sz=w1600';
   if(p.purpose==='promptPayQR') {
     const sh=db_().getSheetByName('Settings'), vals=sh.getDataRange().getValues();

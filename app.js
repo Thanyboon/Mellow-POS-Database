@@ -147,7 +147,7 @@ async function uploadImage(file,purpose){
         const img=await new Promise((resolve,reject)=>{const el=new Image();el.onload=()=>resolve(el);el.onerror=()=>reject(new Error('เปิดรูปภาพไม่สำเร็จ'));el.src=objectUrl;});
         source=img;width=img.naturalWidth;height=img.naturalHeight;
       }
-      const isQR=purpose==='promptPayQR', maxSide=isQR?1200:900;
+      const isQR=purpose==='promptPayQR', maxSide=isQR?1200:720;
       const scale=Math.min(1,maxSide/Math.max(width,height));
       const canvas=document.createElement('canvas');
       canvas.width=Math.max(1,Math.round(width*scale));canvas.height=Math.max(1,Math.round(height*scale));
@@ -155,7 +155,7 @@ async function uploadImage(file,purpose){
       if(!isQR){ctx.fillStyle='#ffffff';ctx.fillRect(0,0,canvas.width,canvas.height);}
       ctx.drawImage(source,0,0,canvas.width,canvas.height);
       const mime=isQR?'image/png':'image/jpeg';
-      const blob=await new Promise(resolve=>canvas.toBlob(resolve,mime,isQR?undefined:0.72));
+      const blob=await new Promise(resolve=>canvas.toBlob(resolve,mime,isQR?undefined:0.62));
       if(!blob)throw new Error('เตรียมรูปภาพไม่สำเร็จ');
       const base64=await new Promise((resolve,reject)=>{const reader=new FileReader();reader.onload=()=>resolve(String(reader.result).split(',')[1]);reader.onerror=()=>reject(new Error('แปลงรูปภาพไม่สำเร็จ'));reader.readAsDataURL(blob);});
       if(base64.length>3400000)throw new Error('รูปหลังย่อแล้วยังใหญ่เกินไป กรุณาเลือกรูปที่เล็กลง');
@@ -449,18 +449,24 @@ function productModal(p={}) {
     if(imageUploadInProgress)return;
     imageUploadInProgress=true;
     chooseImage.disabled=true;saveProductButton.disabled=true;
-    chooseImage.textContent='กำลังอัปโหลดรูป…';imageStatus.textContent='กรุณารอสักครู่ อย่าปิดหน้าต่างนี้';
+    chooseImage.textContent='กำลังอัปโหลดรูป…';
+    // Show a local preview immediately; replace it with the permanent Drive URL after upload.
+    const preview=$('#fImagePreview');
+    const localPreviewUrl=URL.createObjectURL(file);
+    if(preview){preview.src=localPreviewUrl;preview.hidden=false;}
+    imageStatus.textContent='กำลังลดขนาดและส่งรูปภาพ…';
     try{
       const url=await uploadImage(file,'product');
-      const imageField=$('#fImage'),preview=$('#fImagePreview');
-      if(!imageField||!preview)throw new Error('หน้าต่างสินค้าเปลี่ยนไป กรุณาเปิดสินค้าอีกครั้ง');
-      imageField.value=url;preview.src=url;preview.hidden=false;
+      const imageField=$('#fImage'),livePreview=$('#fImagePreview');
+      if(!imageField||!livePreview)throw new Error('หน้าต่างสินค้าเปลี่ยนไป กรุณาเปิดสินค้าอีกครั้ง');
+      imageField.value=url;livePreview.src=url;livePreview.hidden=false;
       imageStatus.textContent='อัปโหลดสำเร็จแล้ว สามารถบันทึกสินค้าได้';
       chooseImage.textContent='เปลี่ยนรูปภาพ';toast('อัปโหลดรูปเมนูแล้ว');
     }catch(err){
       imageStatus.textContent='อัปโหลดไม่สำเร็จ: '+err.message;
       chooseImage.textContent='ลองเลือกรูปอีกครั้ง';toast(err.message);
     }finally{
+      URL.revokeObjectURL(localPreviewUrl);
       imageUploadInProgress=false;chooseImage.disabled=false;saveProductButton.disabled=false;
       // Clear the picker value so choosing the same photo again also fires change on iPad/Safari.
       imageInput.value='';
