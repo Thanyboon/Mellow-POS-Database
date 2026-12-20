@@ -134,33 +134,47 @@ async function loadCostRecipe(){
 async function uploadImage(file,purpose){
   state.uiBusy++;
   try {
-  if(!/^image\/(jpeg|png|webp)$/.test(file.type))throw new Error('กรุณาเลือกรูป JPG, PNG หรือ WEBP');
-  if(file.size>12*1024*1024)throw new Error('ไฟล์ต้นฉบับต้องไม่เกิน 12 MB');
-  const dataUrl=await new Promise((resolve,reject)=>{const r=new FileReader();r.onload=()=>resolve(r.result);r.onerror=()=>reject(new Error('อ่านไฟล์รูปไม่สำเร็จ'));r.readAsDataURL(file);});
-  const img=await new Promise((resolve,reject)=>{const im=new Image();im.onload=()=>resolve(im);im.onerror=()=>reject(new Error('เปิดรูปภาพไม่สำเร็จ'));im.src=dataUrl;});
-  const scale=Math.min(1,1200/Math.max(img.width,img.height)),canvas=document.createElement('canvas');
-  canvas.width=Math.max(1,Math.round(img.width*scale));canvas.height=Math.max(1,Math.round(img.height*scale));
-  canvas.getContext('2d').drawImage(img,0,0,canvas.width,canvas.height);
-  // QR ใช้ PNG แบบไม่สูญเสียรายละเอียดเพื่อให้สแกนได้แม่นยำ
-  const mime=purpose==='promptPayQR'?'image/png':'image/jpeg';
-  const blob=await new Promise(resolve=>canvas.toBlob(resolve,mime,purpose==='promptPayQR'?undefined:0.84));
-  if(!blob)throw new Error('เตรียมรูปภาพไม่สำเร็จ');
-  const base64=await new Promise((resolve,reject)=>{const r=new FileReader();r.onload=()=>resolve(String(r.result).split(',')[1]);r.onerror=()=>reject(new Error('แปลงรูปภาพไม่สำเร็จ'));r.readAsDataURL(blob);});
-  if(base64.length>3400000)throw new Error('รูปหลังย่อแล้วยังใหญ่เกิน 2.5 MB กรุณาเลือกรูปที่เล็กลง');
-  const uploadId='IMG'+Date.now().toString(36)+Math.random().toString(36).slice(2,12);
-  // ส่งเป็น POST แบบ no-cors; อ่านผลจากสถานะที่ Apps Script เก็บไว้แล้วค่อยดึงด้วย JSONP
-  toast('กำลังอัปโหลดรูปภาพ…');
-  await fetch(state.api,{method:'POST',mode:'no-cors',headers:{'Content-Type':'text/plain;charset=UTF-8'},
-    body:JSON.stringify({action:'imageUploadDirect',payload:{uploadId,name:file.name,mimeType:blob.type,purpose,base64}})});
-  for(let i=0;i<40;i++){
-    await new Promise(r=>setTimeout(r,1000));
-    const status=await api('imageUploadStatus',{uploadId});
-    if(status.pending)continue;
-    if(!status.ok)throw new Error(status.error||'อัปโหลดรูปไม่สำเร็จ');
-    return status.url;
-  }
-  throw new Error('รออัปโหลดนานเกินไป กรุณาลองอีกครั้ง');
+    if(!/^image\/(jpeg|png|webp)$/.test(file.type)) throw new Error('กรุณาเลือกรูป JPG, PNG หรือ WEBP');
+    if(file.size>12*1024*1024) throw new Error('ไฟล์ต้นฉบับต้องไม่เกิน 12 MB');
 
+    // Resize locally before upload: menu photos need less bandwidth than camera originals.
+    let source, width, height, bitmap=null, objectUrl=null;
+    try {
+      if('createImageBitmap' in window){
+        bitmap=await createImageBitmap(file); source=bitmap; width=bitmap.width; height=bitmap.height;
+      } else {
+        objectUrl=URL.createObjectURL(file);
+        const img=await new Promise((resolve,reject)=>{const el=new Image();el.onload=()=>resolve(el);el.onerror=()=>reject(new Error('เปิดรูปภาพไม่สำเร็จ'));el.src=objectUrl;});
+        source=img;width=img.naturalWidth;height=img.naturalHeight;
+      }
+      const isQR=purpose==='promptPayQR', maxSide=isQR?1200:900;
+      const scale=Math.min(1,maxSide/Math.max(width,height));
+      const canvas=document.createElement('canvas');
+      canvas.width=Math.max(1,Math.round(width*scale));canvas.height=Math.max(1,Math.round(height*scale));
+      const ctx=canvas.getContext('2d',{alpha:isQR});
+      if(!isQR){ctx.fillStyle='#ffffff';ctx.fillRect(0,0,canvas.width,canvas.height);}
+      ctx.drawImage(source,0,0,canvas.width,canvas.height);
+      const mime=isQR?'image/png':'image/jpeg';
+      const blob=await new Promise(resolve=>canvas.toBlob(resolve,mime,isQR?undefined:0.72));
+      if(!blob)throw new Error('เตรียมรูปภาพไม่สำเร็จ');
+      const base64=await new Promise((resolve,reject)=>{const reader=new FileReader();reader.onload=()=>resolve(String(reader.result).split(',')[1]);reader.onerror=()=>reject(new Error('แปลงรูปภาพไม่สำเร็จ'));reader.readAsDataURL(blob);});
+      if(base64.length>3400000)throw new Error('รูปหลังย่อแล้วยังใหญ่เกินไป กรุณาเลือกรูปที่เล็กลง');
+      const uploadId='IMG'+Date.now().toString(36)+Math.random().toString(36).slice(2,12);
+      toast('กำลังส่งรูปภาพ ('+Math.max(1,Math.round(blob.size/1024))+' KB)…');
+      await fetch(state.api,{method:'POST',mode:'no-cors',headers:{'Content-Type':'text/plain;charset=UTF-8'},body:JSON.stringify({action:'imageUploadDirect',payload:{uploadId,name:file.name,mimeType:blob.type,purpose,base64}})});
+      // Poll more frequently; the image is already compressed before it reaches Apps Script.
+      for(let i=0;i<60;i++){
+        await new Promise(resolve=>setTimeout(resolve,400));
+        const status=await api('imageUploadStatus',{uploadId});
+        if(status.pending)continue;
+        if(!status.ok)throw new Error(status.error||'อัปโหลดรูปไม่สำเร็จ');
+        return status.url;
+      }
+      throw new Error('อัปโหลดใช้เวลานานเกินไป กรุณาลองอีกครั้ง');
+    } finally {
+      if(bitmap&&bitmap.close)bitmap.close();
+      if(objectUrl)URL.revokeObjectURL(objectUrl);
+    }
   } finally { state.uiBusy=Math.max(0,state.uiBusy-1); }
 }
 function customerOrderUrl(table){
