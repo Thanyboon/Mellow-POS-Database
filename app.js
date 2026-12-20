@@ -2,7 +2,7 @@
 const $=s=>document.querySelector(s);const money=n=>'฿'+Number(n||0).toLocaleString('th-TH',{maximumFractionDigits:2});
 let cachedData={};
 try{cachedData=JSON.parse(localStorage.getItem('mellow_data_cache')||'{}')||{};}catch(_){}
-const state={api:localStorage.getItem('mellow_api')||'',branch:localStorage.getItem('mellow_branch')||'BR001',user:localStorage.getItem('mellow_user')||'เจ้าของร้าน',role:localStorage.getItem('mellow_role')||'owner',page:localStorage.getItem('mellow_page')||'pos',data:{products:[],orders:[],branches:[],settings:{},optionSets:[],...cachedData},cart:[],category:'ทั้งหมด',search:'',refresh:null,hasLoaded:!!cachedData.products,loading:false,lastDataSignature:''};
+const state={api:localStorage.getItem('mellow_api')||'',branch:localStorage.getItem('mellow_branch')||'BR001',user:localStorage.getItem('mellow_user')||'เจ้าของร้าน',role:localStorage.getItem('mellow_role')||'owner',page:localStorage.getItem('mellow_page')||'pos',data:{products:[],orders:[],branches:[],settings:{},optionSets:[],tableQRs:[],...cachedData},cart:[],category:'ทั้งหมด',search:'',refresh:null,hasLoaded:!!cachedData.products,loading:false,lastDataSignature:''};
 const nav=[['pos','▦','ขายหน้าร้าน'],['orders','☷','ออเดอร์'],['kitchen','♨','ห้องครัว'],['products','□','เมนูสินค้า'],['costing','฿','คำนวณต้นทุน'],['reports','▥','รายงาน'],['settings','⚙','ตั้งค่า']];
 function api(action,payload={}){return new Promise((resolve,reject)=>{if(!state.api){reject(new Error('ยังไม่ได้ตั้งค่า URL ของ Apps Script'));return;}const data=btoa(unescape(encodeURIComponent(JSON.stringify(payload)))).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');const cb='mcb'+Date.now()+Math.floor(Math.random()*1000),s=document.createElement('script'),timer=setTimeout(()=>{delete window[cb];s.remove();reject(new Error('เชื่อมต่อไม่สำเร็จ กรุณาตรวจ URL หรืออินเทอร์เน็ต'));},9000);window[cb]=r=>{clearTimeout(timer);delete window[cb];s.remove();r&&r.ok?resolve(r):reject(new Error(r?.error||'เกิดข้อผิดพลาด'));};s.src=`${state.api.replace(/\/$/,'')}?action=${encodeURIComponent(action)}&data=${encodeURIComponent(data)}&callback=${cb}`;s.onerror=()=>{clearTimeout(timer);delete window[cb];reject(new Error('ไม่สามารถเชื่อมต่อ Apps Script'));};document.body.appendChild(s);});}
 function toast(msg){let n=$('#toast');if(!n){n=document.createElement('div');n.id='toast';n.style='position:fixed;bottom:80px;left:50%;transform:translateX(-50%);background:#173b32;color:white;padding:12px 18px;border-radius:12px;z-index:20;box-shadow:0 5px 25px #0002';document.body.appendChild(n);}n.textContent=msg;n.hidden=false;setTimeout(()=>n.hidden=true,2600);}
@@ -146,20 +146,78 @@ async function uploadImage(file,purpose){
   }
   throw new Error('รออัปโหลดนานเกินไป กรุณาลองอีกครั้ง');
 }
-function settingsHTML(){const s=state.data.settings||{};return `<div class="panel"><h2>ตั้งค่าร้านและการชำระเงิน</h2><div class="notice">การแก้ไขข้อมูลจะบันทึกลง Google Sheets กลางของร้าน</div><div class="form-grid"><label>ชื่อร้าน<input id="shopName" value="${esc(s.shopName||'')}"></label><label>รูปแบบชำระเงิน<select id="paymentMode"><option value="manual" ${s.paymentMode==='manual'?'selected':''}>ตรวจสอบสลิปโดยพนักงาน</option><option value="none" ${s.paymentMode==='none'?'selected':''}>ไม่ต้องยืนยันชำระในระบบ</option></select></label><label>เลขพร้อมเพย์<input id="promptPayId" value="${esc(s.promptPayId||'')}" placeholder="เบอร์โทรหรือเลขบัตรประชาชน"></label><label>ชื่อบัญชี<input id="promptPayName" value="${esc(s.promptPayName||'')}"></label><label class="upload-field">รูป QR พร้อมเพย์<input id="promptPayQRFile" type="file" accept="image/jpeg,image/png,image/webp"><small>เลือกรูป QR จากอุปกรณ์ได้โดยตรง ไม่ต้องแปลงเป็นลิงก์</small><img id="promptPayQRPreview" class="upload-preview" src="${esc(s.promptPayQR||'')}" ${s.promptPayQR?'':'hidden'}><input id="promptPayQR" type="hidden" value="${esc(s.promptPayQR||'')}"></label><label>ข้อความท้ายใบเสร็จ<input id="receiptFooter" value="${esc(s.receiptFooter||'ขอบคุณที่ใช้บริการ')}"></label></div><button class="btn" id="saveSettings" style="margin-top:15px">บันทึกการตั้งค่า</button><hr style="border:0;border-top:1px solid var(--line);margin:22px 0"><h2>จัดการสาขา</h2><div class="toolbar"><input class="field" id="branchName" placeholder="ชื่อสาขาใหม่"><button class="btn" id="addBranch">เพิ่มสาขา</button></div><h2>เพิ่มพนักงาน</h2><div class="form-grid"><label>ชื่อพนักงาน<input id="staffName"></label><label>PIN 4–6 หลัก<input id="staffPin" maxlength="6"></label><label>ตำแหน่ง<select id="staffRole"><option value="cashier">แคชเชียร์</option><option value="kitchen">ครัว</option><option value="manager">ผู้จัดการ</option></select></label></div><button class="btn" id="addStaff" style="margin-top:12px">เพิ่มพนักงาน</button><hr style="border:0;border-top:1px solid var(--line);margin:22px 0"><h2>การเชื่อมต่อระบบ</h2><label class="api-setting-label">Apps Script Web App URL<input id="apiUrlSetting" value="${esc(state.api)}" placeholder="https://script.google.com/macros/s/.../exec"></label><div class="toolbar"><button class="btn secondary" id="saveApiUrl">บันทึก URL</button><button class="btn danger small" id="disconnect">ตัดการเชื่อมต่อ</button></div><p class="muted">บันทึกไว้ในอุปกรณ์นี้แล้ว ไม่ต้องกรอกใหม่เมื่อเปิดแอปครั้งถัดไป</p><hr style="border:0;border-top:1px solid var(--line);margin:22px 0"><h2>QR Code สำหรับลูกค้าสแกนสั่งอาหาร</h2><p class="muted">สร้าง QR แยกตามโต๊ะ หรือใช้เป็น QR สั่งกลับบ้าน/หน้าร้าน</p><div class="toolbar"><input class="field" id="qrTableName" placeholder="ชื่อโต๊ะ เช่น โต๊ะ 01 หรือ หน้าร้าน"><button class="btn" id="makeOrderQR">สร้าง QR สั่งอาหาร</button></div><div id="orderQRResult" class="order-qr-result" hidden></div></div>`;}
+function customerOrderUrl(table){
+ const url=new URL('customer.html',location.href);
+ url.searchParams.set('api',state.api);url.searchParams.set('branch',state.branch);url.searchParams.set('table',table);
+ return url.toString();
+}
+function qrImageUrl(table,size=220){
+ return 'https://api.qrserver.com/v1/create-qr-code/?size='+size+'x'+size+'&margin=12&data='+encodeURIComponent(customerOrderUrl(table));
+}
+function renderSavedTableQRs(){
+ const tables=state.data.tableQRs||[];
+ if(!tables.length)return '<div class="muted qr-empty">ยังไม่มีโต๊ะที่บันทึกไว้ เพิ่มโต๊ะด้านบนได้เลย</div>';
+ return tables.map(t=>`<article class="saved-qr-card" data-table-qr-card="${esc(t.id)}"><img src="${qrImageUrl(t.tableName,220)}" alt="QR ${esc(t.tableName)}" loading="lazy"><div class="saved-qr-info"><b>${esc(t.tableName)}</b><small>${esc(state.data.branches.find(b=>String(b.id)===String(t.branchId))?.name||'สาขาปัจจุบัน')}</small><input class="field" readonly value="${esc(customerOrderUrl(t.tableName))}"><div class="toolbar"><button class="btn secondary small" data-copy-table-qr="${esc(t.id)}">คัดลอกลิงก์</button><button class="btn secondary small" data-rename-table-qr="${esc(t.id)}">เปลี่ยนชื่อ</button><button class="btn danger small" data-delete-table-qr="${esc(t.id)}">ลบ</button></div></div></article>`).join('');
+}
+async function refreshTableQRs(){
+ await load({silent:true});
+ const box=$('#savedTableQRs');if(box)box.innerHTML=renderSavedTableQRs();
+ const count=$('.qr-list-head .muted');if(count)count.textContent=(state.data.tableQRs||[]).length+' โต๊ะ';
+ wireTableQRCardActions();
+}
+function wireTableQRCardActions(){
+ document.querySelectorAll('[data-copy-table-qr]').forEach(b=>b.onclick=async()=>{
+  const t=(state.data.tableQRs||[]).find(x=>String(x.id)===b.dataset.copyTableQr);if(!t)return;
+  try{await navigator.clipboard.writeText(customerOrderUrl(t.tableName));toast('คัดลอกลิงก์ '+t.tableName+' แล้ว');}catch(e){toast('อุปกรณ์ไม่อนุญาตให้คัดลอก');}
+ });
+ document.querySelectorAll('[data-rename-table-qr]').forEach(b=>b.onclick=async()=>{
+  const t=(state.data.tableQRs||[]).find(x=>String(x.id)===b.dataset.renameTableQr);if(!t)return;
+  const name=prompt('แก้ไขชื่อโต๊ะ',t.tableName);if(name===null)return;
+  try{await api('renameTableQR',{id:t.id,branchId:state.branch,tableName:name});await refreshTableQRs();toast('แก้ไขชื่อโต๊ะแล้ว');}catch(e){toast(e.message);}
+ });
+ document.querySelectorAll('[data-delete-table-qr]').forEach(b=>b.onclick=async()=>{
+  const t=(state.data.tableQRs||[]).find(x=>String(x.id)===b.dataset.deleteTableQr);if(!t)return;
+  if(!confirm('ลบ '+t.tableName+' ออกจากรายการ QR?'))return;
+  try{await api('deleteTableQR',{id:t.id,branchId:state.branch});await refreshTableQRs();toast('ลบโต๊ะแล้ว');}catch(e){toast(e.message);}
+ });
+}
+function printAllTableQRs(){
+ const tables=state.data.tableQRs||[];if(!tables.length)return toast('ยังไม่มี QR ที่บันทึกไว้');
+ const cards=tables.map(t=>`<article><img src="${qrImageUrl(t.tableName,300)}"><h2>${esc(t.tableName)}</h2><p>${esc(state.data.settings.shopName||'MELLOW POS')}</p></article>`).join('');
+ const w=window.open('','_blank');if(!w)return toast('กรุณาอนุญาตป๊อปอัปเพื่อพิมพ์ QR');
+ w.document.write(`<!doctype html><html lang="th"><head><meta charset="utf-8"><title>QR โต๊ะ</title><style>body{font-family:Arial,sans-serif;margin:12mm}.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:8mm}article{text-align:center;border:1px solid #ddd;border-radius:8px;padding:5mm;break-inside:avoid}img{width:100%;max-width:45mm}h2{font-size:18pt;margin:4px}p{font-size:10pt}@media print{button{display:none}}</style></head><body><div class="grid">${cards}</div><script>window.onload=()=>window.print()<\/script></body></html>`);
+ w.document.close();
+}
+function settingsHTML(){const s=state.data.settings||{};return `<div class="panel"><h2>ตั้งค่าร้านและการชำระเงิน</h2><div class="notice">การแก้ไขข้อมูลจะบันทึกลง Google Sheets กลางของร้าน</div><div class="form-grid"><label>ชื่อร้าน<input id="shopName" value="${esc(s.shopName||'')}"></label><label>รูปแบบชำระเงิน<select id="paymentMode"><option value="manual" ${s.paymentMode==='manual'?'selected':''}>ตรวจสอบสลิปโดยพนักงาน</option><option value="none" ${s.paymentMode==='none'?'selected':''}>ไม่ต้องยืนยันชำระในระบบ</option></select></label><label>เลขพร้อมเพย์<input id="promptPayId" value="${esc(s.promptPayId||'')}" placeholder="เบอร์โทรหรือเลขบัตรประชาชน"></label><label>ชื่อบัญชี<input id="promptPayName" value="${esc(s.promptPayName||'')}"></label><label class="upload-field">รูป QR พร้อมเพย์<input id="promptPayQRFile" type="file" accept="image/jpeg,image/png,image/webp"><small>เลือกรูป QR จากอุปกรณ์ได้โดยตรง ไม่ต้องแปลงเป็นลิงก์</small><img id="promptPayQRPreview" class="upload-preview" src="${esc(s.promptPayQR||'')}" ${s.promptPayQR?'':'hidden'}><input id="promptPayQR" type="hidden" value="${esc(s.promptPayQR||'')}"></label><label>ข้อความท้ายใบเสร็จ<input id="receiptFooter" value="${esc(s.receiptFooter||'ขอบคุณที่ใช้บริการ')}"></label></div><button class="btn" id="saveSettings" style="margin-top:15px">บันทึกการตั้งค่า</button><hr style="border:0;border-top:1px solid var(--line);margin:22px 0"><h2>จัดการสาขา</h2><div class="toolbar"><input class="field" id="branchName" placeholder="ชื่อสาขาใหม่"><button class="btn" id="addBranch">เพิ่มสาขา</button></div><h2>เพิ่มพนักงาน</h2><div class="form-grid"><label>ชื่อพนักงาน<input id="staffName"></label><label>PIN 4–6 หลัก<input id="staffPin" maxlength="6"></label><label>ตำแหน่ง<select id="staffRole"><option value="cashier">แคชเชียร์</option><option value="kitchen">ครัว</option><option value="manager">ผู้จัดการ</option></select></label></div><button class="btn" id="addStaff" style="margin-top:12px">เพิ่มพนักงาน</button><hr style="border:0;border-top:1px solid var(--line);margin:22px 0"><h2>การเชื่อมต่อระบบ</h2><label class="api-setting-label">Apps Script Web App URL<input id="apiUrlSetting" value="${esc(state.api)}" placeholder="https://script.google.com/macros/s/.../exec"></label><div class="toolbar"><button class="btn secondary" id="saveApiUrl">บันทึก URL</button><button class="btn danger small" id="disconnect">ตัดการเชื่อมต่อ</button></div><p class="muted">บันทึกไว้ในอุปกรณ์นี้แล้ว ไม่ต้องกรอกใหม่เมื่อเปิดแอปครั้งถัดไป</p><hr style="border:0;border-top:1px solid var(--line);margin:22px 0"><h2>QR Code สำหรับลูกค้าสแกนสั่งอาหาร</h2><p class="muted">เพิ่มหลายโต๊ะพร้อมกัน บันทึกไว้ใน Google Sheets แยกตามสาขา และพิมพ์ QR ทั้งหมดได้ในครั้งเดียว</p>
+<div class="qr-manager">
+ <div class="qr-batch-box">
+  <h3>เพิ่มหลายโต๊ะ</h3>
+  <div class="toolbar"><input class="field" id="qrRangeFrom" type="number" min="1" max="500" value="1" aria-label="โต๊ะเริ่มต้น"><span>ถึง</span><input class="field" id="qrRangeTo" type="number" min="1" max="500" value="10" aria-label="โต๊ะสุดท้าย"><button class="btn secondary" id="makeQRRange">สร้างชื่อโต๊ะ</button></div>
+  <label class="qr-names-label">หรือพิมพ์ชื่อโต๊ะเอง (หนึ่งชื่อต่อหนึ่งบรรทัด)<textarea id="qrTableNames" rows="4" placeholder="โต๊ะ 01&#10;โต๊ะ 02&#10;โต๊ะ 03&#10;หน้าร้าน"></textarea></label>
+  <div class="toolbar"><button class="btn" id="saveManyQR">บันทึกโต๊ะทั้งหมด</button><button class="btn secondary" id="printAllQR">พิมพ์ QR ทั้งหมด</button></div>
+ </div>
+ <div class="qr-list-head"><h3>โต๊ะที่บันทึกไว้</h3><span class="muted">${(state.data.tableQRs||[]).length} โต๊ะ</span></div>
+ <div id="savedTableQRs" class="saved-table-qrs">${renderSavedTableQRs()}</div>
+</div></div>`;}
 function wire(){
-  $('#makeOrderQR')?.addEventListener('click',()=>{
-    const table=($('#qrTableName')?.value||'').trim();
-    if(!table)return toast('กรุณาระบุชื่อโต๊ะหรือจุดรับออเดอร์');
-    const url=new URL('customer.html',location.href);
-    url.searchParams.set('api',state.api);url.searchParams.set('branch',state.branch);url.searchParams.set('table',table);
-    const link=url.toString();
-    const qr='https://api.qrserver.com/v1/create-qr-code/?size=280x280&margin=12&data='+encodeURIComponent(link);
-    const box=$('#orderQRResult');box.hidden=false;
-    box.innerHTML=`<div class="order-qr-card"><img src="${qr}" alt="QR สั่งอาหาร"><div><b>QR สำหรับ ${esc(table)}</b><p class="muted">สแกนเพื่อเปิดเมนูและส่งออเดอร์เข้าสาขาที่เลือก</p><input class="field" readonly value="${esc(link)}" id="customerOrderLink"><div class="toolbar"><button class="btn secondary" id="copyOrderLink">คัดลอกลิงก์</button><button class="btn secondary" id="openCustomerPage">เปิดหน้าลูกค้า</button></div></div></div>`;
-    $('#copyOrderLink').onclick=async()=>{try{await navigator.clipboard.writeText(link);toast('คัดลอกลิงก์แล้ว');}catch(e){$('#customerOrderLink').select();toast('เลือกข้อความแล้ว กดคัดลอกได้เลย');}};
-    $('#openCustomerPage').onclick=()=>window.open(link,'_blank');
+  $('#makeQRRange')?.addEventListener('click',()=>{
+    const from=Math.max(1,Number($('#qrRangeFrom').value)||1),to=Math.max(1,Number($('#qrRangeTo').value)||1);
+    if(to<from||to-from>99)return toast('ช่วงโต๊ะไม่ถูกต้อง (เพิ่มได้ครั้งละไม่เกิน 100 โต๊ะ)');
+    const names=Array.from({length:to-from+1},(_,i)=>'โต๊ะ '+String(from+i).padStart(2,'0'));
+    $('#qrTableNames').value=names.join('\n');
   });
+  $('#saveManyQR')?.addEventListener('click',async()=>{
+    const names=[...new Set(($('#qrTableNames').value||'').split(/\n|,/).map(x=>x.trim()).filter(Boolean))];
+    if(!names.length)return toast('กรุณาสร้างหรือพิมพ์ชื่อโต๊ะก่อน');
+    try{
+      const r=await api('saveTableQRs',{branchId:state.branch,names});
+      await refreshTableQRs();
+      $('#qrTableNames').value='';
+      toast('บันทึก '+r.added.length+' โต๊ะ'+(r.skipped.length?' · ข้ามชื่อซ้ำ '+r.skipped.length+' โต๊ะ':''));
+    }catch(e){toast('บันทึกโต๊ะไม่สำเร็จ: '+e.message);}
+  });
+  $('#printAllQR')?.addEventListener('click',printAllTableQRs);
+  wireTableQRCardActions();
 
   $('#addIngredient')?.addEventListener('click',()=>{ $('#ingredientRows').insertAdjacentHTML('beforeend',costIngredientRow());calculateCost(); });
   $('#saveCostRecipe')?.addEventListener('click',saveCostRecipe);

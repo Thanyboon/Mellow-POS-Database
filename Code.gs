@@ -3,8 +3,8 @@
  * อัปเกรดชีตเดิมโดยไม่ลบข้อมูล: รัน upgradeMellowPOS() หนึ่งครั้ง
  */
 const CFG = {
-  VERSION: '1.5.0',
-  SHEETS: ['Settings','Branches','Staff','Products','Orders','OrderItems','Payments','Logs','OptionSets','CostRecipes']
+  VERSION: '1.7.0',
+  SHEETS: ['Settings','Branches','Staff','Products','Orders','OrderItems','Payments','Logs','OptionSets','CostRecipes','TableQRs']
 };
 
 function setupMellowPOS() {
@@ -33,7 +33,8 @@ function upgradeMellowPOS() {
     Payments:['id','orderId','method','amount','slipUrl','status','verifiedBy','createdAt'],
     Logs:['id','action','detail','user','branchId','createdAt'],
     OptionSets:['id','name','type','required','minSelect','maxSelect','items','active','createdAt'],
-    CostRecipes:['id','branchId','name','ingredients','servings','packCost','otherCost','targetFoodCost','createdAt','updatedAt','active']
+    CostRecipes:['id','branchId','name','ingredients','servings','packCost','otherCost','targetFoodCost','createdAt','updatedAt','active'],
+    TableQRs:['id','branchId','tableName','active','createdAt','updatedAt']
   };
 
   Object.keys(headers).forEach(name => {
@@ -110,6 +111,9 @@ function route_(action,p) {
   if (action==='bootstrap') return bootstrap_(p);
   if (action==='saveCostRecipe') return saveCostRecipe_(p);
   if (action==='deleteCostRecipe') return deleteCostRecipe_(p);
+  if (action==='saveTableQRs') return saveTableQRs_(p);
+  if (action==='deleteTableQR') return deleteTableQR_(p);
+  if (action==='renameTableQR') return renameTableQR_(p);
   if (action==='saveOrder') return saveOrder_(p);
   if (action==='orderStatus') return orderStatus_(p);
   if (action==='saveProduct') return saveProduct_(p);
@@ -163,7 +167,8 @@ function bootstrap_(p) {
     // อ่านเฉพาะ 100 ออเดอร์ล่าสุด ไม่ดึงประวัติรายการสินค้า/การชำระทั้งหมดทุกครั้ง
     orders:lastRows_('Orders',100).filter(x=>x.branchId===branch).reverse(),
     optionSets:rows_('OptionSets').filter(x=>x.active!==false).map(x=>({...x,items:parseJson_(x.items,[])})),
-    costRecipes:rows_('CostRecipes').filter(x=>x.active!==false && (x.branchId==='*'||x.branchId===branch)).map(x=>({...x,ingredients:parseJson_(x.ingredients,[])}))
+    costRecipes:rows_('CostRecipes').filter(x=>x.active!==false && (x.branchId==='*'||x.branchId===branch)).map(x=>({...x,ingredients:parseJson_(x.ingredients,[])})),
+    tableQRs:rows_('TableQRs').filter(x=>x.active!==false && String(x.branchId)===String(branch)).sort((a,b)=>String(a.tableName).localeCompare(String(b.tableName),'th',{numeric:true}))
   };
 }
 function lastRows_(name,limit) {
@@ -418,5 +423,47 @@ function saveCostRecipe_(p) {
 function deleteCostRecipe_(p) {
   if(!p.id) throw new Error('ไม่พบสูตรที่ต้องการลบ');
   update_('CostRecipes',p.id,{active:false});
+  return {ok:true};
+}
+
+
+/** บันทึกหลายโต๊ะพร้อมกัน โดยไม่สร้างชื่อซ้ำในสาขาเดียวกัน */
+function saveTableQRs_(p) {
+  const branchId=String(p.branchId||'BR001');
+  if(!rows_('Branches').some(b=>String(b.id)===branchId&&b.active!==false)) throw new Error('ไม่พบสาขาที่เลือก');
+  const names=[...new Set((p.names||[]).map(x=>String(x||'').trim()).filter(Boolean))];
+  if(!names.length) throw new Error('กรุณาระบุชื่อโต๊ะอย่างน้อย 1 โต๊ะ');
+  if(names.length>100) throw new Error('เพิ่มได้ครั้งละไม่เกิน 100 โต๊ะ');
+  if(names.some(n=>n.length>60)) throw new Error('ชื่อโต๊ะต้องไม่เกิน 60 ตัวอักษร');
+  const lock=LockService.getScriptLock();lock.waitLock(10000);
+  try {
+    const existing=rows_('TableQRs').filter(x=>String(x.branchId)===branchId);
+    const existingNames=new Set(existing.filter(x=>x.active!==false).map(x=>String(x.tableName).toLowerCase()));
+    const added=[],skipped=[];
+    names.forEach(name=>{
+      if(existingNames.has(name.toLowerCase())){skipped.push(name);return;}
+      const old=existing.find(x=>String(x.tableName).toLowerCase()===name.toLowerCase());
+      if(old) update_('TableQRs',old.id,{active:true,updatedAt:new Date()});
+      else append_('TableQRs',{id:'TQ'+Utilities.getUuid().slice(0,10),branchId,tableName:name,active:true,createdAt:new Date(),updatedAt:new Date()});
+      existingNames.add(name.toLowerCase());added.push(name);
+    });
+    return {ok:true,added,skipped};
+  } finally {lock.releaseLock();}
+}
+function deleteTableQR_(p) {
+  const row=rows_('TableQRs').find(x=>String(x.id)===String(p.id)&&String(x.branchId)===String(p.branchId||'BR001'));
+  if(!row)throw new Error('ไม่พบโต๊ะที่ต้องการลบ');
+  update_('TableQRs',row.id,{active:false,updatedAt:new Date()});
+  return {ok:true};
+}
+function renameTableQR_(p) {
+  const name=String(p.tableName||'').trim();
+  if(!name||name.length>60)throw new Error('กรุณาระบุชื่อโต๊ะไม่เกิน 60 ตัวอักษร');
+  const branchId=String(p.branchId||'BR001');
+  const row=rows_('TableQRs').find(x=>String(x.id)===String(p.id)&&String(x.branchId)===branchId);
+  if(!row)throw new Error('ไม่พบโต๊ะที่ต้องการแก้ไข');
+  const duplicate=rows_('TableQRs').some(x=>String(x.branchId)===branchId&&x.active!==false&&String(x.id)!==String(p.id)&&String(x.tableName).toLowerCase()===name.toLowerCase());
+  if(duplicate)throw new Error('มีชื่อโต๊ะนี้แล้ว');
+  update_('TableQRs',row.id,{tableName:name,updatedAt:new Date()});
   return {ok:true};
 }
