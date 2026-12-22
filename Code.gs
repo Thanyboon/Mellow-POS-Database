@@ -136,6 +136,7 @@ function doGet(e) {
 
 function route_(action,p) {
   if (action==='login') return login_(p);
+  if (action==='changePin') return changePin_(p,session);
   if (action==='logout') { const t=String(p.sessionToken||''); if(t) CacheService.getScriptCache().remove('mellow_session_'+t); return {ok:true}; }
   // Public customer flows are deliberately limited to menu browsing, order placement,
   // slip submission and token-based order tracking. All management APIs require a session.
@@ -185,6 +186,29 @@ function pinHash_(pin,salt) {
   const bytes=Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256,String(salt)+'|'+String(pin),Utilities.Charset.UTF_8);
   return bytes.map(b=>('0'+((b+256)%256).toString(16)).slice(-2)).join('');
 }
+function changePin_(p,s) {
+  const oldPin=String(p.oldPin||'').trim(), newPin=String(p.newPin||'').trim();
+  if(!/^\d{4,6}$/.test(newPin)) throw new Error('PIN ใหม่ต้องเป็นตัวเลข 4–6 หลัก');
+  const staff=rows_('Staff').find(x=>String(x.id)===String(s.staffId)&&x.active!==false);
+  if(!staff) throw new Error('ไม่พบบัญชีพนักงาน');
+  const valid=staff.pinHash&&staff.pinSalt ? pinHash_(oldPin,staff.pinSalt)===String(staff.pinHash) : String(staff.pin||'')===oldPin;
+  if(!valid) throw new Error('PIN ปัจจุบันไม่ถูกต้อง');
+  const salt=Utilities.getUuid()+Utilities.getUuid();
+  update_('Staff',staff.id,{pin:'',pinSalt:salt,pinHash:pinHash_(newPin,salt)});
+  return {ok:true,message:'เปลี่ยน PIN เรียบร้อยแล้ว'};
+}
+
+/** ใช้กรณีลืม PIN เจ้าของร้าน: เปิด Apps Script ด้วยบัญชีเจ้าของฐานข้อมูล แล้วรัน resetOwnerPin('PINใหม่') */
+function resetOwnerPin(newPin) {
+  newPin=String(newPin||'').trim();
+  if(!/^\d{4,6}$/.test(newPin)) throw new Error('PIN ใหม่ต้องเป็นตัวเลข 4–6 หลัก');
+  const staff=rows_('Staff').find(x=>String(x.role)==='owner'&&x.active!==false);
+  if(!staff) throw new Error('ไม่พบบัญชีเจ้าของร้านที่เปิดใช้งาน');
+  const salt=Utilities.getUuid()+Utilities.getUuid();
+  update_('Staff',staff.id,{pin:'',pinSalt:salt,pinHash:pinHash_(newPin,salt)});
+  return 'ตั้ง PIN เจ้าของร้านใหม่เรียบร้อยแล้ว สามารถกลับไปเข้าสู่ระบบได้';
+}
+
 function login_(p) {
   const pin=String(p.pin||'').trim();
   if(!/^\d{4,6}$/.test(pin)) throw new Error('กรุณากรอก PIN 4–6 หลัก');
