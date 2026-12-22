@@ -71,7 +71,7 @@ async function uploadSlip(orderId){
 }
 async function init(){
  if(!API){$('#customerApp').innerHTML='<main class="customer-success"><h2>ลิงก์สั่งอาหารไม่ถูกต้อง</h2><p>กรุณาสแกน QR Code จากร้านอีกครั้ง</p></main>';return;}
- try{const d=await api('bootstrap',{branchId:BRANCH});data=d;render();}
+ try{const d=await api('bootstrap',{branchId:BRANCH,public:true});data=d;render();}
  catch(e){$('#customerApp').innerHTML=`<main class="customer-success"><h2>เชื่อมต่อร้านไม่ได้</h2><p>${esc(e.message)}</p></main>`;}
 }
 init();

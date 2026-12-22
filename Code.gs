@@ -12,7 +12,7 @@ function authorizeDriveAccess() {
 }
 
 const CFG = {
-  VERSION: '2.9.0',
+  VERSION: '3.0.0',
   SHEETS: ['Settings','Branches','Staff','Products','Orders','OrderItems','Payments','Logs','OptionSets','CostRecipes','TableQRs','ProductCategories']
 };
 
@@ -36,7 +36,7 @@ function upgradeMellowPOS() {
   const headers = {
     Settings:['key','value'],
     Branches:['id','name','active'],
-    Staff:['id','name','pin','role','branchId','active'],
+    Staff:['id','name','pin','pinHash','pinSalt','role','branchId','active'],
     Products:['id','name','category','price','cost','stock','image','active','branchId','options','barcode'],
     Orders:['id','orderNo','branchId','channel','tableName','customer','status','paymentStatus','subtotal','discount','total','note','createdAt','createdBy','slipUrl','trackingToken','statusUpdatedAt'],
     OrderItems:['id','orderId','productId','name','qty','price','note','options'],
@@ -106,7 +106,10 @@ function doPost(e) {
   try {
     body=JSON.parse((e.postData&&e.postData.contents)||'{}');
     if(body.action==='imageUploadDirect') {
-      const result=saveImageDirect_(body.payload||{});
+      const uploadPayload=body.payload||{};
+      const session=authSession_(uploadPayload.sessionToken);
+      if(!['owner','manager'].includes(String(session.role))) throw new Error('ไม่มีสิทธิ์อัปโหลดรูป');
+      const result=saveImageDirect_(uploadPayload);
       CacheService.getScriptCache().put('mellow_image_status_'+String(body.payload.uploadId),JSON.stringify(result),21600);
       return ContentService.createTextOutput(JSON.stringify({ok:true})).setMimeType(ContentService.MimeType.JSON);
     }
@@ -132,7 +135,21 @@ function doGet(e) {
 }
 
 function route_(action,p) {
-  if (action==='bootstrap') return bootstrap_(p);
+  if (action==='login') return login_(p);
+  if (action==='logout') { const t=String(p.sessionToken||''); if(t) CacheService.getScriptCache().remove('mellow_session_'+t); return {ok:true}; }
+  // Public customer flows are deliberately limited to menu browsing, order placement,
+  // slip submission and token-based order tracking. All management APIs require a session.
+  const publicActions=['saveOrder','submitPaymentSlip','trackOrder'];
+  let session=null;
+  if (!(action==='bootstrap' && p.public===true) && !publicActions.includes(action)) {
+    session=authSession_(p.sessionToken);
+    authorizeAction_(action,session,p);
+  }
+  if (action==='bootstrap') {
+    if (p.public===true) return bootstrap_({branchId:p.branchId||'BR001',public:true});
+    const requested=session.role==='owner'?(p.branchId||session.branchId):session.branchId;
+    return bootstrap_({branchId:requested});
+  }
   if (action==='saveCostRecipe') return saveCostRecipe_(p);
   if (action==='deleteCostRecipe') return deleteCostRecipe_(p);
   if (action==='saveTableQRs') return saveTableQRs_(p);
@@ -157,6 +174,55 @@ function route_(action,p) {
   if (action==='imageUploadChunk') return imageUploadChunk_(p);
   if (action==='imageUploadFinish') return imageUploadFinish_(p);
   throw new Error('ไม่พบคำสั่งที่ร้องขอ');
+}
+
+function pinHash_(pin,salt) {
+  const bytes=Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256,String(salt)+'|'+String(pin),Utilities.Charset.UTF_8);
+  return bytes.map(b=>('0'+((b+256)%256).toString(16)).slice(-2)).join('');
+}
+function login_(p) {
+  const pin=String(p.pin||'').trim();
+  if(!/^\d{4,6}$/.test(pin)) throw new Error('กรุณากรอก PIN 4–6 หลัก');
+  const cache=CacheService.getScriptCache(), ipKey='mellow_login_attempts';
+  const attempts=Number(cache.get(ipKey)||0);
+  if(attempts>=8) throw new Error('ลองเข้าสู่ระบบหลายครั้งเกินไป กรุณารอ 10 นาที');
+  const staffList=rows_('Staff').filter(x=>x.active!==false);
+  let staff=staffList.find(x=>x.pinHash && x.pinSalt && pinHash_(pin,x.pinSalt)===String(x.pinHash));
+  // Migrate legacy plaintext PIN to salted SHA-256 on first successful login.
+  if(!staff) {
+    const legacy=staffList.find(x=>String(x.pin||'')===pin);
+    if(legacy) {
+      const salt=Utilities.getUuid()+Utilities.getUuid();
+      update_('Staff',legacy.id,{pin:'',pinSalt:salt,pinHash:pinHash_(pin,salt)});
+      staff={...legacy,pin:'',pinSalt:salt,pinHash:pinHash_(pin,salt)};
+    }
+  }
+  if(!staff) { cache.put(ipKey,String(attempts+1),600); throw new Error('PIN ไม่ถูกต้อง'); }
+  cache.remove(ipKey);
+  const token=Utilities.getUuid().replace(/-/g,'')+Utilities.getUuid().replace(/-/g,'');
+  const session={staffId:String(staff.id),name:String(staff.name),role:String(staff.role||'cashier'),branchId:String(staff.branchId||'BR001'),createdAt:Date.now()};
+  cache.put('mellow_session_'+token,JSON.stringify(session),21600);
+  return {ok:true,token,user:{id:session.staffId,name:session.name,role:session.role,branchId:session.branchId}};
+}
+function authSession_(token) {
+  token=String(token||'');
+  if(token.length<40) throw new Error('กรุณาเข้าสู่ระบบใหม่');
+  const raw=CacheService.getScriptCache().get('mellow_session_'+token);
+  if(!raw) throw new Error('หมดเวลาเข้าสู่ระบบ กรุณาเข้าสู่ระบบใหม่');
+  const s=JSON.parse(raw);
+  const staff=rows_('Staff').find(x=>String(x.id)===s.staffId&&x.active!==false);
+  if(!staff) throw new Error('บัญชีพนักงานถูกปิดใช้งาน');
+  return s;
+}
+function authorizeAction_(action,s,p) {
+  const ownerOnly=['saveSettings','addBranch','addStaff'];
+  const managerActions=['saveProduct','deleteProduct','saveCategory','deleteCategory','saveOptionSet','deleteOptionSet','saveCostRecipe','deleteCostRecipe','saveTableQRs','deleteTableQR','renameTableQR','verifyPayment'];
+  const staffActions=['bootstrap','saveOrder','orderStatus','imageUploadStatus','imageUploadStart','imageUploadChunk','imageUploadFinish','submitPaymentSlip'];
+  if(ownerOnly.includes(action) && s.role!=='owner') throw new Error('เฉพาะเจ้าของร้านเท่านั้นที่ทำรายการนี้ได้');
+  if(managerActions.includes(action) && !['owner','manager'].includes(s.role)) throw new Error('ไม่มีสิทธิ์จัดการข้อมูลนี้');
+  if(staffActions.includes(action) && !['owner','manager','cashier','kitchen'].includes(s.role)) throw new Error('ไม่มีสิทธิ์ทำรายการนี้');
+  if(s.role!=='owner' && p.branchId && String(p.branchId)!==String(s.branchId)) throw new Error('ไม่มีสิทธิ์เข้าถึงสาขานี้');
+  if(s.role!=='owner' && p.branchId===undefined) p.branchId=s.branchId;
 }
 
 function db_() {
@@ -195,8 +261,8 @@ function bootstrap_(p) {
   const branch=p.branchId||'BR001';
   return {
     ok:true,version:CFG.VERSION,settings:settings_(),
-    branches:rows_('Branches').filter(x=>x.active!==false),
-    staff:rows_('Staff').filter(x=>x.active!==false).map(({pin,...x})=>x),
+    branches:rows_('Branches').filter(x=>x.active!==false && (!p.public || String(x.id)===String(branch))),
+    staff:p.public?[]:rows_('Staff').filter(x=>x.active!==false).map(({pin,pinHash,pinSalt,...x})=>x),
     products:rows_('Products').filter(x=>x.active!==false&&(x.branchId==='*'||x.branchId===branch)),
     categories:rows_('ProductCategories').filter(x=>x.active!==false).sort((a,b)=>String(a.name).localeCompare(String(b.name),'th')),
     // อ่านเฉพาะ 100 ออเดอร์ล่าสุด ไม่ดึงประวัติรายการสินค้า/การชำระทั้งหมดทุกครั้ง
@@ -375,7 +441,7 @@ function saveSettings_(p) {
   return{ok:true};
 }
 function addBranch_(p){if(!p.name)throw new Error('กรุณาระบุชื่อสาขา');const id='BR'+Date.now().toString().slice(-6);append_('Branches',{id,name:p.name,active:true});return{ok:true,id};}
-function addStaff_(p){if(!p.name||!p.pin)throw new Error('กรุณากรอกชื่อและ PIN');const id='U'+Date.now().toString().slice(-6);append_('Staff',{id,name:p.name,pin:String(p.pin),role:p.role||'cashier',branchId:p.branchId||'BR001',active:true});return{ok:true,id};}
+function addStaff_(p){if(!p.name||!/^\d{4,6}$/.test(String(p.pin||'')))throw new Error('กรุณากรอกชื่อและ PIN 4–6 หลัก');const id='U'+Date.now().toString().slice(-6),salt=Utilities.getUuid()+Utilities.getUuid();append_('Staff',{id,name:String(p.name).trim(),pin:'',pinSalt:salt,pinHash:pinHash_(p.pin,salt),role:p.role||'cashier',branchId:p.branchId||'BR001',active:true});return{ok:true,id};}
 function submitPaymentSlip_(p){
   const order=rows_('Orders').find(x=>String(x.id)===String(p.orderId));
   if(!order)throw new Error('ไม่พบออเดอร์');
