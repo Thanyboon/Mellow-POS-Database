@@ -28,6 +28,6 @@ function remoteGet(){
 try{show(JSON.parse(localStorage.getItem('mellow_customer_display')||'null'));}catch(e){}
 window.addEventListener('storage',e=>{if(e.key==='mellow_customer_display'){try{show(JSON.parse(e.newValue||'null'));}catch(_){}}});
 if('BroadcastChannel'in window){const channel=new BroadcastChannel('mellow-customer-display');channel.onmessage=e=>show(e.data);}
-remoteGet();setInterval(remoteGet,1800);
+remoteGet();let displayPoll=setInterval(()=>{if(document.visibilityState==='visible')remoteGet();},1800);document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')remoteGet();});
 document.querySelector('#exitDisplay').onclick=()=>{try{window.close();}catch(e){}setTimeout(()=>{if(!window.closed)location.href='index.html';},250);};
 </script></body></html>
