@@ -221,7 +221,7 @@ function authSession_(token) {
 }
 function authorizeAction_(action,s,p) {
   const ownerOnly=['saveSettings','addBranch','addStaff'];
-  const managerActions=['cancelOrder','moveOrderTable','saveProduct','deleteProduct','saveCategory','deleteCategory','saveOptionSet','deleteOptionSet','saveCostRecipe','deleteCostRecipe','saveTableQRs','deleteTableQR','renameTableQR','verifyPayment'];
+  const managerActions=['moveOrderTable','saveProduct','deleteProduct','saveCategory','deleteCategory','saveOptionSet','deleteOptionSet','saveCostRecipe','deleteCostRecipe','saveTableQRs','deleteTableQR','renameTableQR','verifyPayment'];
   const staffActions=['bootstrap','saveOrder','orderStatus','displayUpdate','cancelOrder','moveOrderTable','updateOrderItems','imageUploadStatus','imageUploadStart','imageUploadChunk','imageUploadFinish','submitPaymentSlip'];
   if(ownerOnly.includes(action) && s.role!=='owner') throw new Error('เฉพาะเจ้าของร้านเท่านั้นที่ทำรายการนี้ได้');
   if(managerActions.includes(action) && !['owner','manager'].includes(s.role)) throw new Error('ไม่มีสิทธิ์จัดการข้อมูลนี้');
@@ -497,7 +497,7 @@ function cancelOrder_(p){
     if(p.branchId&&String(o.branchId)!==String(p.branchId))throw new Error('ไม่มีสิทธิ์เข้าถึงออเดอร์สาขานี้');
     if(o.status==='ยกเลิก') return {ok:true,alreadyCancelled:true};
     if(o.paymentStatus==='ชำระแล้ว') throw new Error('ออเดอร์ที่ชำระแล้วต้องทำรายการคืนเงินแยกก่อนยกเลิก');
-    const lines=rows_('OrderItems').filter(x=>String(x.orderId)===id);
+    const lines=rows_('OrderItems').filter(x=>String(x.orderId)===id&&x.voided!==true);
     const products=rows_('Products');
     const qty={};lines.forEach(x=>{qty[x.productId]=(qty[x.productId]||0)+Number(x.qty||0);});
     Object.keys(qty).forEach(pid=>{const pr=products.find(x=>String(x.id)===String(pid));if(pr)update_('Products',pid,{stock:Number(pr.stock||0)+qty[pid]});});
