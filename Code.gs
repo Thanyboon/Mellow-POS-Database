@@ -12,7 +12,7 @@ function authorizeDriveAccess() {
 }
 
 const CFG = {
-  VERSION: '3.0.0',
+  VERSION: '3.1.0',
   SHEETS: ['Settings','Branches','Staff','Products','Orders','OrderItems','Payments','Logs','OptionSets','CostRecipes','TableQRs','ProductCategories']
 };
 
@@ -38,7 +38,7 @@ function upgradeMellowPOS() {
     Branches:['id','name','active'],
     Staff:['id','name','pin','pinHash','pinSalt','role','branchId','active'],
     Products:['id','name','category','price','cost','stock','image','active','branchId','options','barcode'],
-    Orders:['id','orderNo','branchId','channel','tableName','customer','status','paymentStatus','subtotal','discount','total','note','createdAt','createdBy','slipUrl','trackingToken','statusUpdatedAt'],
+    Orders:['id','orderNo','branchId','channel','tableName','customer','status','paymentStatus','subtotal','discount','total','note','createdAt','createdBy','slipUrl','trackingToken','statusUpdatedAt','servedAt','updatedAt'],
     OrderItems:['id','orderId','productId','name','qty','price','note','options'],
     Payments:['id','orderId','method','amount','slipUrl','status','verifiedBy','createdAt'],
     Logs:['id','action','detail','user','branchId','createdAt'],
@@ -139,7 +139,7 @@ function route_(action,p) {
   if (action==='logout') { const t=String(p.sessionToken||''); if(t) CacheService.getScriptCache().remove('mellow_session_'+t); return {ok:true}; }
   // Public customer flows are deliberately limited to menu browsing, order placement,
   // slip submission and token-based order tracking. All management APIs require a session.
-  const publicActions=['saveOrder','submitPaymentSlip','trackOrder'];
+  const publicActions=['saveOrder','submitPaymentSlip','trackOrder','displayGet'];
   let session=null;
   if (!(action==='bootstrap' && p.public===true) && !publicActions.includes(action)) {
     session=authSession_(p.sessionToken);
@@ -155,7 +155,12 @@ function route_(action,p) {
   if (action==='saveTableQRs') return saveTableQRs_(p);
   if (action==='deleteTableQR') return deleteTableQR_(p);
   if (action==='renameTableQR') return renameTableQR_(p);
-  if (action==='saveOrder') return saveOrder_(p);
+  if (action==='saveOrder') { if(!session) p.hold=false; return saveOrder_(p); }
+  if (action==='displayUpdate') return displayUpdate_(p,session);
+  if (action==='displayGet') return displayGet_(p);
+  if (action==='cancelOrder') return cancelOrder_(p);
+  if (action==='updateOrderItems') return updateOrderItems_(p);
+  if (action==='moveOrderTable') return moveOrderTable_(p);
   if (action==='orderStatus') return orderStatus_(p);
   if (action==='trackOrder') return trackOrder_(p);
   if (action==='saveProduct') return saveProduct_(p);
@@ -216,8 +221,8 @@ function authSession_(token) {
 }
 function authorizeAction_(action,s,p) {
   const ownerOnly=['saveSettings','addBranch','addStaff'];
-  const managerActions=['saveProduct','deleteProduct','saveCategory','deleteCategory','saveOptionSet','deleteOptionSet','saveCostRecipe','deleteCostRecipe','saveTableQRs','deleteTableQR','renameTableQR','verifyPayment'];
-  const staffActions=['bootstrap','saveOrder','orderStatus','imageUploadStatus','imageUploadStart','imageUploadChunk','imageUploadFinish','submitPaymentSlip'];
+  const managerActions=['cancelOrder','moveOrderTable','saveProduct','deleteProduct','saveCategory','deleteCategory','saveOptionSet','deleteOptionSet','saveCostRecipe','deleteCostRecipe','saveTableQRs','deleteTableQR','renameTableQR','verifyPayment'];
+  const staffActions=['bootstrap','saveOrder','orderStatus','displayUpdate','cancelOrder','moveOrderTable','updateOrderItems','imageUploadStatus','imageUploadStart','imageUploadChunk','imageUploadFinish','submitPaymentSlip'];
   if(ownerOnly.includes(action) && s.role!=='owner') throw new Error('เฉพาะเจ้าของร้านเท่านั้นที่ทำรายการนี้ได้');
   if(managerActions.includes(action) && !['owner','manager'].includes(s.role)) throw new Error('ไม่มีสิทธิ์จัดการข้อมูลนี้');
   if(staffActions.includes(action) && !['owner','manager','cashier','kitchen'].includes(s.role)) throw new Error('ไม่มีสิทธิ์ทำรายการนี้');
@@ -267,7 +272,7 @@ function bootstrap_(p) {
     categories:rows_('ProductCategories').filter(x=>x.active!==false).sort((a,b)=>String(a.name).localeCompare(String(b.name),'th')),
     // อ่านเฉพาะ 100 ออเดอร์ล่าสุด ไม่ดึงประวัติรายการสินค้า/การชำระทั้งหมดทุกครั้ง
     orders:lastRows_('Orders',100).filter(x=>x.branchId===branch).reverse(),
-    orderItems:rows_('OrderItems').filter(x=>lastRows_('Orders',100).some(o=>String(o.branchId)===String(branch)&&String(o.id)===String(x.orderId))).map(x=>({...x,options:parseJson_(x.options,[])})),
+    orderItems:rows_('OrderItems').filter(x=>x.voided!==true && lastRows_('Orders',100).some(o=>String(o.branchId)===String(branch)&&String(o.id)===String(x.orderId))).map(x=>({...x,options:parseJson_(x.options,[])})),
     optionSets:rows_('OptionSets').filter(x=>x.active!==false).map(x=>({...x,items:parseJson_(x.items,[])})),
     costRecipes:rows_('CostRecipes').filter(x=>x.active!==false && (x.branchId==='*'||x.branchId===branch)).map(x=>({...x,ingredients:parseJson_(x.ingredients,[])})),
     tableQRs:rows_('TableQRs').filter(x=>x.active!==false && String(x.branchId)===String(branch)).sort((a,b)=>String(a.tableName).localeCompare(String(b.tableName),'th',{numeric:true}))
@@ -395,9 +400,9 @@ function saveOrder_(p) {
     const discount=Math.min(subtotal,Math.max(0,Number(p.discount)||0)), total=Math.max(0,subtotal-discount);
     const order={id,orderNo:no,branchId,channel:p.channel||'หน้าร้าน',
       tableName:String(p.tableName||'').slice(0,80),customer:String(p.customer||'').slice(0,100),
-      status:'รอรับออเดอร์',paymentStatus:paymentMode==='none'?'ไม่ต้องชำระ':'รอชำระ',trackingToken:Utilities.getUuid().replace(/-/g,''),statusUpdatedAt:new Date(),
+      status:(p.hold===true?'พักบิล':'รอรับออเดอร์'),paymentStatus:paymentMode==='none'?'ไม่ต้องชำระ':'รอชำระ',trackingToken:Utilities.getUuid().replace(/-/g,''),statusUpdatedAt:new Date(),
       subtotal,discount,total,note:String(p.note||'').slice(0,500),
-      createdAt:new Date(),createdBy:String(p.createdBy||'ลูกค้าสแกน QR').slice(0,80)};
+      createdAt:new Date(),createdBy:String(p.createdBy||'ลูกค้าสแกน QR').slice(0,80),servedAt:'',updatedAt:new Date()};
     append_('Orders',order);
     normalized.forEach(x=>{
       append_('OrderItems',{id:Utilities.getUuid(),orderId:id,productId:x.productId,name:x.name,
@@ -414,14 +419,103 @@ function saveOrder_(p) {
   } finally { lock.releaseLock(); }
 }
 function orderStatus_(p){
-  const allowed=['รอรับออเดอร์','กำลังทำ','เสร็จแล้ว','ส่งมอบ','ยกเลิก'];
+  const allowed=['พักบิล','รอรับออเดอร์','กำลังทำ','เสร็จแล้ว','ส่งมอบ','ยกเลิก'];
   if(!p.id||!allowed.includes(String(p.status)))throw new Error('ข้อมูลสถานะไม่ถูกต้อง');
   const order=rows_('Orders').find(x=>String(x.id)===String(p.id));if(!order)throw new Error('ไม่พบออเดอร์');
-  const current=['รอรับออเดอร์','กำลังทำ','เสร็จแล้ว','ส่งมอบ','ยกเลิก'];
+  if(p.branchId&&String(order.branchId)!==String(p.branchId))throw new Error('ไม่มีสิทธิ์เข้าถึงออเดอร์สาขานี้');
+  const current=['พักบิล','รอรับออเดอร์','กำลังทำ','เสร็จแล้ว','ส่งมอบ','ยกเลิก'];
   const from=current.indexOf(String(order.status)),to=current.indexOf(String(p.status));
   if(p.status!=='ยกเลิก' && to<from)throw new Error('ไม่สามารถย้อนสถานะออเดอร์ได้');
-  update_('Orders',p.id,{status:p.status,statusUpdatedAt:new Date()});return{ok:true,status:p.status};
+  const patch={status:p.status,statusUpdatedAt:new Date(),updatedAt:new Date()};
+  if(p.status==='ส่งมอบ') patch.servedAt=new Date();
+  update_('Orders',p.id,patch);return{ok:true,status:p.status};
 }
+
+function displayUpdate_(p,session){
+  const key=String(p.displayKey||'').replace(/[^A-Za-z0-9_-]/g,'').slice(0,80);
+  if(key.length<12) throw new Error('รหัสจอลูกค้าไม่ถูกต้อง');
+  if(String(session.branchId)!==String(p.branchId) && session.role!=='owner') throw new Error('ไม่มีสิทธิ์สาขานี้');
+  const payload={shopName:String(p.shopName||'MELLOW POS'),items:Array.isArray(p.items)?p.items.slice(0,80):[],
+    total:Number(p.total)||0,qr:String(p.qr||''),branchId:String(p.branchId||session.branchId),
+    updatedAt:Date.now(),orderNo:String(p.orderNo||'')};
+  CacheService.getScriptCache().put('mellow_display_'+key,JSON.stringify(payload),21600);
+  return {ok:true,updatedAt:payload.updatedAt};
+}
+function displayGet_(p){
+  const key=String(p.displayKey||'').replace(/[^A-Za-z0-9_-]/g,'').slice(0,80);
+  if(key.length<12) throw new Error('ไม่พบรหัสจอลูกค้า');
+  const raw=CacheService.getScriptCache().get('mellow_display_'+key);
+  return {ok:true,display:raw?JSON.parse(raw):null};
+}
+
+function updateOrderItems_(p){
+ const lock=LockService.getScriptLock();lock.waitLock(10000);
+ try{
+  const id=String(p.id||''),o=rows_('Orders').find(x=>String(x.id)===id);
+  if(!o)throw new Error('ไม่พบออเดอร์');
+  if(p.branchId&&String(o.branchId)!==String(p.branchId))throw new Error('ไม่มีสิทธิ์เข้าถึงออเดอร์สาขานี้');
+  if(['ยกเลิก','ส่งมอบ'].includes(String(o.status)))throw new Error('ออเดอร์นี้ปิดแล้ว ไม่สามารถแก้ไขได้');
+  if(o.paymentStatus==='ชำระแล้ว')throw new Error('ออเดอร์ที่ชำระแล้วไม่สามารถแก้ไขได้');
+  const input=Array.isArray(p.items)?p.items:[];if(!input.length)throw new Error('ออเดอร์ต้องมีสินค้าอย่างน้อย 1 รายการ');
+  const products=rows_('Products'),sets=rows_('OptionSets').filter(x=>x.active!==false).map(x=>({...x,items:parseJson_(x.items,[])}));
+  const old=rows_('OrderItems').filter(x=>String(x.orderId)===id&&x.voided!==true);
+  const oldQty={};old.forEach(x=>oldQty[x.productId]=(oldQty[x.productId]||0)+Number(x.qty||0));
+  const normalized=[],newQty={};
+  input.forEach(x=>{
+   const pr=products.find(z=>String(z.id)===String(x.productId)&&z.active!==false&&(z.branchId==='*'||String(z.branchId)===String(o.branchId)));
+   if(!pr)throw new Error('ไม่พบสินค้าในสาขานี้');
+   const qty=Number(x.qty);if(!Number.isInteger(qty)||qty<1||qty>99)throw new Error('จำนวนสินค้าไม่ถูกต้อง');
+   let extra=0;const allowed=parseJson_(pr.options,[]).map(String);
+   (Array.isArray(x.options)?x.options:[]).forEach(ch=>{
+    const set=sets.find(s=>String(s.id)===String(ch.setId)&&allowed.includes(String(s.id)));
+    const item=set&&(set.items||[]).find(it=>String(it.name)===String(ch.name));
+    if(!item)throw new Error('ตัวเลือกสินค้าไม่ถูกต้อง');extra+=Number(item.price)||0;
+   });
+   normalized.push({productId:pr.id,name:pr.name,qty,price:Number(pr.price)+extra,note:String(x.note||''),options:x.options||[]});
+   newQty[pr.id]=(newQty[pr.id]||0)+qty;
+  });
+  const ids=new Set([...Object.keys(oldQty),...Object.keys(newQty)]);
+  ids.forEach(pid=>{
+   const pr=products.find(x=>String(x.id)===String(pid));if(!pr)return;
+   const delta=(newQty[pid]||0)-(oldQty[pid]||0);
+   if(delta>0&&Number(pr.stock)<delta)throw new Error('สต็อกสินค้า "'+pr.name+'" ไม่เพียงพอ');
+   update_('Products',pid,{stock:Number(pr.stock)-delta});
+  });
+  old.forEach(x=>update_('OrderItems',x.id,{voided:true}));
+  normalized.forEach(x=>append_('OrderItems',{id:Utilities.getUuid(),orderId:id,productId:x.productId,name:x.name,qty:x.qty,price:x.price,note:x.note,options:JSON.stringify(x.options),voided:false}));
+  const subtotal=normalized.reduce((sum,x)=>sum+x.qty*x.price,0),discount=Math.min(subtotal,Number(o.discount)||0);
+  update_('Orders',id,{subtotal,discount,total:subtotal-discount,updatedAt:new Date(),statusUpdatedAt:new Date()});
+  return {ok:true,total:subtotal-discount};
+ } finally {lock.releaseLock();}
+}
+
+function cancelOrder_(p){
+  const lock=LockService.getScriptLock();lock.waitLock(10000);
+  try{
+    const id=String(p.id||''),o=rows_('Orders').find(x=>String(x.id)===id);
+    if(!o) throw new Error('ไม่พบออเดอร์');
+    if(p.branchId&&String(o.branchId)!==String(p.branchId))throw new Error('ไม่มีสิทธิ์เข้าถึงออเดอร์สาขานี้');
+    if(o.status==='ยกเลิก') return {ok:true,alreadyCancelled:true};
+    if(o.paymentStatus==='ชำระแล้ว') throw new Error('ออเดอร์ที่ชำระแล้วต้องทำรายการคืนเงินแยกก่อนยกเลิก');
+    const lines=rows_('OrderItems').filter(x=>String(x.orderId)===id);
+    const products=rows_('Products');
+    const qty={};lines.forEach(x=>{qty[x.productId]=(qty[x.productId]||0)+Number(x.qty||0);});
+    Object.keys(qty).forEach(pid=>{const pr=products.find(x=>String(x.id)===String(pid));if(pr)update_('Products',pid,{stock:Number(pr.stock||0)+qty[pid]});});
+    update_('Orders',id,{status:'ยกเลิก',cancelReason:String(p.reason||'ยกเลิกโดยพนักงาน').slice(0,200),statusUpdatedAt:new Date(),updatedAt:new Date()});
+    return {ok:true};
+  } finally {lock.releaseLock();}
+}
+function moveOrderTable_(p){
+  const id=String(p.id||''),table=String(p.tableName||'').trim();
+  if(!table) throw new Error('กรุณาระบุโต๊ะปลายทาง');
+  const o=rows_('Orders').find(x=>String(x.id)===id);
+  if(!o) throw new Error('ไม่พบออเดอร์');
+  if(p.branchId&&String(o.branchId)!==String(p.branchId))throw new Error('ไม่มีสิทธิ์เข้าถึงออเดอร์สาขานี้');
+  if(o.status==='ส่งมอบ'||o.status==='ยกเลิก') throw new Error('ไม่สามารถย้ายโต๊ะของออเดอร์ที่ปิดแล้ว');
+  update_('Orders',id,{tableName:table,updatedAt:new Date()});
+  return {ok:true,tableName:table};
+}
+
 function trackOrder_(p){
   const token=String(p.token||'');if(token.length<20)throw new Error('รหัสติดตามไม่ถูกต้อง');
   const o=rows_('Orders').find(x=>String(x.trackingToken||'')===token);if(!o)throw new Error('ไม่พบออเดอร์');
