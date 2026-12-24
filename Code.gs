@@ -12,7 +12,7 @@ function authorizeDriveAccess() {
 }
 
 const CFG = {
-  VERSION: '3.1.0',
+  VERSION: '3.6.0',
   SHEETS: ['Settings','Branches','Staff','Products','Orders','OrderItems','Payments','Logs','OptionSets','CostRecipes','TableQRs','ProductCategories']
 };
 
@@ -289,11 +289,20 @@ function settings_(){return Object.fromEntries(rows_('Settings').map(x=>[x.key,x
 
 function bootstrap_(p) {
   const branch=p.branchId||'BR001';
+  const settings=settings_();
+  const products=rows_('Products').filter(x=>x.active!==false&&(x.branchId==='*'||x.branchId===branch));
+  // Public customer menu needs only settings, products and categories. Avoid reading
+  // order history, kitchen data, costing recipes and QR tables on every menu open.
+  if(p.public===true) return {
+    ok:true,version:CFG.VERSION,settings,
+    products:products.map(({id,name,category,price,stock,image,options})=>({id,name,category,price,stock,image,options})),
+    categories:rows_('ProductCategories').filter(x=>x.active!==false).map(({id,name})=>({id,name}))
+  };
   return {
-    ok:true,version:CFG.VERSION,settings:settings_(),
-    branches:rows_('Branches').filter(x=>x.active!==false && (!p.public || String(x.id)===String(branch))),
-    staff:p.public?[]:rows_('Staff').filter(x=>x.active!==false).map(({pin,pinHash,pinSalt,...x})=>x),
-    products:rows_('Products').filter(x=>x.active!==false&&(x.branchId==='*'||x.branchId===branch)),
+    ok:true,version:CFG.VERSION,settings,
+    branches:rows_('Branches').filter(x=>x.active!==false && String(x.id)===String(branch)),
+    staff:rows_('Staff').filter(x=>x.active!==false).map(({pin,pinHash,pinSalt,...x})=>x),
+    products,
     categories:rows_('ProductCategories').filter(x=>x.active!==false).sort((a,b)=>String(a.name).localeCompare(String(b.name),'th')),
     // อ่านเฉพาะ 100 ออเดอร์ล่าสุด ไม่ดึงประวัติรายการสินค้า/การชำระทั้งหมดทุกครั้ง
     orders:lastRows_('Orders',150).filter(x=>x.branchId===branch && x.deleted!==true && String(x.deleted)!=='TRUE').slice(-100).reverse(),

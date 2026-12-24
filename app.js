@@ -3,6 +3,7 @@ const $=s=>document.querySelector(s);const money=n=>'฿'+Number(n||0).toLocaleS
 let cachedData={};
 try{cachedData=JSON.parse(localStorage.getItem('mellow_data_cache')||'{}')||{};}catch(_){}
 const deviceParams=new URLSearchParams(location.search);const requestedMode=deviceParams.get('mode')||'';const deviceId=localStorage.getItem('mellow_device_id')||('DEV-'+(crypto.randomUUID?crypto.randomUUID():Math.random().toString(36).slice(2)));localStorage.setItem('mellow_device_id',deviceId);const modePages={cashier:'pos',kitchen:'kitchen',manager:'reports'};const state={api:localStorage.getItem('mellow_api')||'',sessionToken:localStorage.getItem('mellow_session')||'',branch:localStorage.getItem('mellow_branch')||'BR001',user:localStorage.getItem('mellow_user')||'เจ้าของร้าน',role:localStorage.getItem('mellow_role')||'',page:modePages[requestedMode]||localStorage.getItem('mellow_page')||'pos',deviceMode:requestedMode||'all',data:{products:[],orders:[],branches:[],settings:{},optionSets:[],tableQRs:[],categories:[],...cachedData},cart:[],editingOrderId:'',saleChannel:'ทานที่ร้าน',saleTable:'',category:'ทั้งหมด',search:'',refresh:null,hasLoaded:!!cachedData.products,loading:false,lastDataSignature:'',knownOrderIds:null,uiBusy:0,pendingRender:false};
+let syncErrorNotified=false;
 const nav=[['pos','▦','ขายหน้าร้าน'],['orders','☷','ออเดอร์'],['kitchen','♨','ห้องครัว'],['products','□','เมนูสินค้า'],['costing','฿','คำนวณต้นทุน'],['reports','▥','รายงาน'],['settings','⚙','ตั้งค่า']];
 function api(action,payload={}){payload={...payload};if(action!=='login'&&state.sessionToken)payload.sessionToken=state.sessionToken;return new Promise((resolve,reject)=>{if(!state.api){reject(new Error('ยังไม่ได้ตั้งค่า URL ของ Apps Script'));return;}const data=btoa(unescape(encodeURIComponent(JSON.stringify(payload)))).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');const cb='mcb'+Date.now()+Math.floor(Math.random()*1000),s=document.createElement('script'),timer=setTimeout(()=>{delete window[cb];s.remove();reject(new Error('เชื่อมต่อไม่สำเร็จ กรุณาตรวจ URL หรืออินเทอร์เน็ต'));},9000);window[cb]=r=>{clearTimeout(timer);delete window[cb];s.remove();r&&r.ok?resolve(r):(r?.error&&/เข้าสู่ระบบ|หมดเวลา/.test(r.error)?(clearSession(),renderLogin(),reject(new Error(r.error))):reject(new Error(r?.error||'เกิดข้อผิดพลาด')));};s.src=`${state.api.replace(/\/$/,'')}?action=${encodeURIComponent(action)}&data=${encodeURIComponent(data)}&callback=${cb}`;s.onerror=()=>{clearTimeout(timer);delete window[cb];reject(new Error('ไม่สามารถเชื่อมต่อ Apps Script'));};document.body.appendChild(s);});}
 function toast(msg){let n=$('#toast');if(!n){n=document.createElement('div');n.id='toast';n.style='position:fixed;bottom:80px;left:50%;transform:translateX(-50%);background:#173b32;color:white;padding:12px 18px;border-radius:12px;z-index:20;box-shadow:0 5px 25px #0002';document.body.appendChild(n);}n.textContent=msg;n.hidden=false;setTimeout(()=>n.hidden=true,2600);}
@@ -13,6 +14,7 @@ async function load(options={}) {
   state.loading=true;
   try{
     const d=await api('bootstrap',{branchId:state.branch});
+    syncErrorNotified=false;
     const signature=JSON.stringify(d);
     const incoming=(d.orders||[]).map(o=>String(o.id));
     if(state.knownOrderIds!==null){const fresh=(d.orders||[]).filter(o=>!state.knownOrderIds.includes(String(o.id))&&['รอรับออเดอร์','รอทำ'].includes(o.status));if(fresh.length&&localStorage.getItem('mellow_sound')!=='off'){playNewOrderSound();if('Notification'in window&&Notification.permission==='granted')new Notification('มีออเดอร์ใหม่',{body:fresh.length+' รายการ · '+fresh.map(o=>'#'+o.orderNo).join(', ')});}}
@@ -31,7 +33,7 @@ async function load(options={}) {
   }catch(e){
     // หากเคยเชื่อมต่อแล้ว อย่าพากลับไปหน้ากรอก URL เพราะอาจเป็นแค่อินเทอร์เน็ตสะดุด
     if(!state.hasLoaded)render();
-    toast('เชื่อมต่อข้อมูลไม่สำเร็จ: '+e.message+' · กดซิงค์เพื่อลองใหม่');
+    if(!syncErrorNotified){toast('เชื่อมต่อข้อมูลไม่สำเร็จ: '+e.message+' · ระบบจะลองเชื่อมต่อใหม่อัตโนมัติ');syncErrorNotified=true;}
   }finally{state.loading=false;}
 }
 function clearSession(){state.sessionToken='';state.user='';state.role='';localStorage.removeItem('mellow_session');localStorage.removeItem('mellow_user');localStorage.removeItem('mellow_role');}
