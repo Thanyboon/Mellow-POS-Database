@@ -1,4 +1,4 @@
-const CACHE='mellow-pos-v3-7';
+const CACHE='mellow-pos-v3-8';
 const FILES=['./','./index.html','./style.css','./app.js','./manifest.json','./customer.html','./customer.js','./customer-display.html','./assets/icon.svg','./assets/icon-192.png','./assets/icon-512.png'];
 self.addEventListener('install',event=>event.waitUntil(caches.open(CACHE).then(cache=>cache.addAll(FILES)).then(()=>self.skipWaiting())));
 self.addEventListener('activate',event=>event.waitUntil(caches.keys().then(keys=>Promise.all(keys.filter(key=>key!==CACHE).map(key=>caches.delete(key)))).then(()=>self.clients.claim())));
