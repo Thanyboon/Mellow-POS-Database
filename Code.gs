@@ -38,7 +38,7 @@ function upgradeMellowPOS() {
     Branches:['id','name','active'],
     Staff:['id','name','pin','pinHash','pinSalt','role','branchId','active'],
     Products:['id','name','category','price','cost','stock','image','active','branchId','options','barcode'],
-    Orders:['id','orderNo','branchId','channel','tableName','customer','status','paymentStatus','subtotal','discount','total','note','createdAt','createdBy','slipUrl','trackingToken','statusUpdatedAt','servedAt','updatedAt'],
+    Orders:['id','orderNo','branchId','channel','tableName','customer','status','paymentStatus','subtotal','discount','total','note','createdAt','createdBy','slipUrl','trackingToken','statusUpdatedAt','servedAt','updatedAt','deleted','deletedAt','deletedBy'],
     OrderItems:['id','orderId','productId','name','qty','price','note','options'],
     Payments:['id','orderId','method','amount','slipUrl','status','verifiedBy','createdAt'],
     Logs:['id','action','detail','user','branchId','createdAt'],
@@ -136,7 +136,6 @@ function doGet(e) {
 
 function route_(action,p) {
   if (action==='login') return login_(p);
-  if (action==='changePin') return changePin_(p,session);
   if (action==='logout') { const t=String(p.sessionToken||''); if(t) CacheService.getScriptCache().remove('mellow_session_'+t); return {ok:true}; }
   // Public customer flows are deliberately limited to menu browsing, order placement,
   // slip submission and token-based order tracking. All management APIs require a session.
@@ -146,6 +145,7 @@ function route_(action,p) {
     session=authSession_(p.sessionToken);
     authorizeAction_(action,session,p);
   }
+  if (action==='changePin') return changePin_(p,session);
   if (action==='bootstrap') {
     if (p.public===true) return bootstrap_({branchId:p.branchId||'BR001',public:true});
     const requested=session.role==='owner'?(p.branchId||session.branchId):session.branchId;
@@ -160,6 +160,7 @@ function route_(action,p) {
   if (action==='displayUpdate') return displayUpdate_(p,session);
   if (action==='displayGet') return displayGet_(p);
   if (action==='cancelOrder') return cancelOrder_(p);
+  if (action==='deleteOrder') return deleteOrder_(p,session);
   if (action==='updateOrderItems') return updateOrderItems_(p);
   if (action==='moveOrderTable') return moveOrderTable_(p);
   if (action==='orderStatus') return orderStatus_(p);
@@ -245,8 +246,8 @@ function authSession_(token) {
 }
 function authorizeAction_(action,s,p) {
   const ownerOnly=['saveSettings','addBranch','addStaff'];
-  const managerActions=['moveOrderTable','saveProduct','deleteProduct','saveCategory','deleteCategory','saveOptionSet','deleteOptionSet','saveCostRecipe','deleteCostRecipe','saveTableQRs','deleteTableQR','renameTableQR','verifyPayment'];
-  const staffActions=['bootstrap','saveOrder','orderStatus','displayUpdate','cancelOrder','moveOrderTable','updateOrderItems','imageUploadStatus','imageUploadStart','imageUploadChunk','imageUploadFinish','submitPaymentSlip'];
+  const managerActions=['deleteOrder','moveOrderTable','saveProduct','deleteProduct','saveCategory','deleteCategory','saveOptionSet','deleteOptionSet','saveCostRecipe','deleteCostRecipe','saveTableQRs','deleteTableQR','renameTableQR','verifyPayment'];
+  const staffActions=['bootstrap','saveOrder','orderStatus','displayUpdate','cancelOrder','updateOrderItems','imageUploadStatus','imageUploadStart','imageUploadChunk','imageUploadFinish','submitPaymentSlip'];
   if(ownerOnly.includes(action) && s.role!=='owner') throw new Error('เฉพาะเจ้าของร้านเท่านั้นที่ทำรายการนี้ได้');
   if(managerActions.includes(action) && !['owner','manager'].includes(s.role)) throw new Error('ไม่มีสิทธิ์จัดการข้อมูลนี้');
   if(staffActions.includes(action) && !['owner','manager','cashier','kitchen'].includes(s.role)) throw new Error('ไม่มีสิทธิ์ทำรายการนี้');
@@ -295,7 +296,7 @@ function bootstrap_(p) {
     products:rows_('Products').filter(x=>x.active!==false&&(x.branchId==='*'||x.branchId===branch)),
     categories:rows_('ProductCategories').filter(x=>x.active!==false).sort((a,b)=>String(a.name).localeCompare(String(b.name),'th')),
     // อ่านเฉพาะ 100 ออเดอร์ล่าสุด ไม่ดึงประวัติรายการสินค้า/การชำระทั้งหมดทุกครั้ง
-    orders:lastRows_('Orders',100).filter(x=>x.branchId===branch).reverse(),
+    orders:lastRows_('Orders',150).filter(x=>x.branchId===branch && x.deleted!==true && String(x.deleted)!=='TRUE').slice(-100).reverse(),
     orderItems:rows_('OrderItems').filter(x=>x.voided!==true && lastRows_('Orders',100).some(o=>String(o.branchId)===String(branch)&&String(o.id)===String(x.orderId))).map(x=>({...x,options:parseJson_(x.options,[])})),
     optionSets:rows_('OptionSets').filter(x=>x.active!==false).map(x=>({...x,items:parseJson_(x.items,[])})),
     costRecipes:rows_('CostRecipes').filter(x=>x.active!==false && (x.branchId==='*'||x.branchId===branch)).map(x=>({...x,ingredients:parseJson_(x.ingredients,[])})),
@@ -529,6 +530,26 @@ function cancelOrder_(p){
     return {ok:true};
   } finally {lock.releaseLock();}
 }
+/** Soft-delete an unpaid order from normal views; preserve audit history in Sheets. */
+function deleteOrder_(p,session){
+  const lock=LockService.getScriptLock();lock.waitLock(10000);
+  try{
+    const id=String(p.id||''),o=rows_('Orders').find(x=>String(x.id)===id);
+    if(!o)throw new Error('ไม่พบออเดอร์');
+    if(p.branchId&&String(o.branchId)!==String(p.branchId))throw new Error('ไม่มีสิทธิ์เข้าถึงออเดอร์สาขานี้');
+    if(o.paymentStatus==='ชำระแล้ว')throw new Error('ออเดอร์ที่ชำระแล้วไม่สามารถลบได้ กรุณาทำรายการคืนเงินก่อน');
+    if(o.deleted===true||String(o.deleted)==='TRUE')return {ok:true,alreadyDeleted:true};
+    if(o.status!=='ยกเลิก'){
+      const lines=rows_('OrderItems').filter(x=>String(x.orderId)===id&&x.voided!==true&&String(x.voided)!=='TRUE');
+      const products=rows_('Products'),qty={};
+      lines.forEach(x=>{qty[x.productId]=(qty[x.productId]||0)+Number(x.qty||0);});
+      Object.keys(qty).forEach(pid=>{const pr=products.find(x=>String(x.id)===String(pid));if(pr)update_('Products',pid,{stock:Number(pr.stock||0)+qty[pid]});});
+    }
+    update_('Orders',id,{status:'ยกเลิก',deleted:true,deletedAt:new Date(),deletedBy:String(session?.name||'ผู้จัดการ'),cancelReason:'ลบรายการโดยผู้จัดการ',statusUpdatedAt:new Date(),updatedAt:new Date()});
+    return {ok:true};
+  } finally {lock.releaseLock();}
+}
+
 function moveOrderTable_(p){
   const id=String(p.id||''),table=String(p.tableName||'').trim();
   if(!table) throw new Error('กรุณาระบุโต๊ะปลายทาง');
