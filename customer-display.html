@@ -5,8 +5,12 @@
 const params=new URLSearchParams(location.search),API=params.get('api')||'',DISPLAY_KEY=params.get('displayKey')||'';
 const money=n=>'฿'+Number(n||0).toLocaleString('th-TH',{maximumFractionDigits:2});
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+let lastDisplayVersion='';
 function show(d){
  if(!d)return;
+ const version=String(d.updatedAt||JSON.stringify(d));
+ if(version===lastDisplayVersion)return;
+ lastDisplayVersion=version;
  document.querySelector('#shop').textContent=d.shopName||'MELLOW POS';
  const lines=d.items||[];
  document.querySelector('#count').textContent=lines.reduce((s,x)=>s+Number(x.qty||0),0);
@@ -15,19 +19,22 @@ function show(d){
  document.querySelector('#status').textContent=lines.length?'กำลังแสดงรายการล่าสุด':'รอรายการจากแคชเชียร์';
  document.querySelector('#payQR').innerHTML=d.qr?`<img src="${esc(d.qr)}" alt="QR พร้อมเพย์" style="width:min(220px,55vw);height:auto;object-fit:contain"><p>สแกนเพื่อชำระเงิน</p>`:'';
 }
+let displayRequestActive=false,displayFailures=0;
 function remoteGet(){
- if(!API||!DISPLAY_KEY)return;
+ if(!API||!DISPLAY_KEY||displayRequestActive||document.visibilityState!=='visible')return;
+ displayRequestActive=true;
  const data=btoa(unescape(encodeURIComponent(JSON.stringify({displayKey:DISPLAY_KEY})))).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
- const cb='display'+Date.now(),sc=document.createElement('script');
- const timer=setTimeout(()=>{delete window[cb];sc.remove();},6000);
- window[cb]=r=>{clearTimeout(timer);delete window[cb];sc.remove();if(r?.ok&&r.display)show(r.display);};
- sc.onerror=()=>{clearTimeout(timer);delete window[cb];sc.remove();};
+ const cb='display'+Date.now(),sc=document.createElement('script');let settled=false;
+ const finish=()=>{if(settled)return;settled=true;displayRequestActive=false;delete window[cb];sc.remove();};
+ const timer=setTimeout(()=>{finish();displayFailures=Math.min(displayFailures+1,5);},4500);
+ window[cb]=r=>{clearTimeout(timer);finish();if(r?.ok){displayFailures=0;if(r.display)show(r.display);}};
+ sc.onerror=()=>{clearTimeout(timer);finish();displayFailures=Math.min(displayFailures+1,5);};
  sc.src=API.replace(/\/$/,'')+'?action=displayGet&data='+encodeURIComponent(data)+'&callback='+cb;
  document.body.appendChild(sc);
 }
 try{show(JSON.parse(localStorage.getItem('mellow_customer_display')||'null'));}catch(e){}
 window.addEventListener('storage',e=>{if(e.key==='mellow_customer_display'){try{show(JSON.parse(e.newValue||'null'));}catch(_){}}});
 if('BroadcastChannel'in window){const channel=new BroadcastChannel('mellow-customer-display');channel.onmessage=e=>show(e.data);}
-remoteGet();let displayPoll=setInterval(()=>{if(document.visibilityState==='visible')remoteGet();},1800);document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')remoteGet();});
+remoteGet();let displayPoll=setInterval(()=>{if(document.visibilityState==='visible')remoteGet();},650);document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'){displayFailures=0;remoteGet();}});
 document.querySelector('#exitDisplay').onclick=()=>{try{window.close();}catch(e){}setTimeout(()=>{if(!window.closed)location.href='index.html';},250);};
 </script></body></html>
