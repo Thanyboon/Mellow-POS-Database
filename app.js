@@ -374,9 +374,11 @@ function copyDeviceLink(url){if(navigator.clipboard?.writeText)navigator.clipboa
 
 let displayPushTimer=null;
 function getDisplayKey(){
- const linkedKey=new URLSearchParams(location.search).get('displayKey');
- let k=linkedKey||localStorage.getItem('mellow_display_key');
- if(!k){k='MD'+Array.from(crypto.getRandomValues(new Uint8Array(18))).map(x=>x.toString(16).padStart(2,'0')).join('');localStorage.setItem('mellow_display_key',k);}
+ // ใช้ display key เดียวกันทุกอุปกรณ์ในสาขาเดียวกัน
+ // รุ่นก่อนสร้าง key แบบสุ่มแยกอุปกรณ์ ทำให้เครื่องขายกับจอลูกค้าอ่านคนละช่อง
+ const branch=String(state.branch||'BR001').replace(/[^A-Za-z0-9_-]/g,'').slice(0,40)||'BR001';
+ const k='MELLOWDISPLAY_'+branch;
+ try{localStorage.setItem('mellow_display_key_'+branch,k);}catch(_){}
  return k;
 }
 function publishCustomerDisplay(){
