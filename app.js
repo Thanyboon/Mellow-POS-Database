@@ -512,7 +512,9 @@ async function checkout(hold=false){
    state.editingOrderId='';state.cart=[];state.saleTable='';publishCustomerDisplay();await load();toast('บันทึกรายการเพิ่มเติม/แก้ไขออเดอร์แล้ว');
   }else{
    r=await api('saveOrder',{branchId:state.branch,channel,tableName,items:state.cart,paymentMode:mode,createdBy:state.user,hold});
-   state.cart=[];state.saleTable='';publishCustomerDisplay();await load();
+   state.cart=[];state.saleTable='';publishCustomerDisplay();render();
+   // The order is already saved by the server; refresh the full dashboard in background.
+   load({silent:true});
    if(hold)toast(`พักบิล ${r.orderNo} แล้ว`);
    else if(mode==='manual')openPaymentModal(r);
    else toast(`สร้างออเดอร์ ${r.orderNo} แล้ว`);
@@ -650,4 +652,4 @@ async function addStaff(){const p={name:$('#staffName').value,pin:$('#staffPin')
 function esc(s){return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
 if('serviceWorker'in navigator)window.addEventListener('load',()=>navigator.serviceWorker.register('./sw.js').catch(()=>{}));
 if(state.api){if(requestedMode){if(requestedMode==='customer'){const u=new URL('customer-display.html',location.href);u.search='';u.searchParams.set('branch',state.branch);u.searchParams.set('displayKey',getDisplayKey());u.searchParams.set('api',state.api);location.replace(u.toString());}else if(state.sessionToken){state.page=modePages[requestedMode]||'pos';render();load({silent:true});}else renderLogin();}else if(savedDeviceMode){state.deviceMode=savedDeviceMode;if(savedDeviceMode==='customer'){const u=new URL('customer-display.html',location.href);u.search='';u.searchParams.set('branch',state.branch);u.searchParams.set('displayKey',getDisplayKey());u.searchParams.set('api',state.api);location.replace(u.toString());}else if(state.sessionToken){state.page=modePages[savedDeviceMode]||'pos';render();load({silent:true});}else renderLogin();}else renderDevicePicker();}else renderSetup();
-let syncTick=0;setInterval(()=>{if(state.api&&state.sessionToken&&document.visibilityState==='visible'){syncTick++;if(state.page==='kitchen'||syncTick%2===0)load({silent:true});if(state.page==='pos')publishCustomerDisplay();}},5000);
+let syncTick=0;setInterval(()=>{if(state.api&&state.sessionToken&&document.visibilityState==='visible'){syncTick++;if(state.page==='kitchen')load({silent:true});else if(syncTick%2===0)load({silent:true});if(state.page==='pos')publishCustomerDisplay();}},2000);

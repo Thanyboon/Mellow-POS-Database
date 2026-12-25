@@ -139,9 +139,12 @@ function route_(action,p) {
   if (action==='logout') { const t=String(p.sessionToken||''); if(t) CacheService.getScriptCache().remove('mellow_session_'+t); return {ok:true}; }
   // Public customer flows are deliberately limited to menu browsing, order placement,
   // slip submission and token-based order tracking. All management APIs require a session.
-  const publicActions=['saveOrder','submitPaymentSlip','trackOrder','displayGet'];
+  // saveOrder is public only for customer QR ordering without a staff session.
+  // POS orders must authenticate so hold=true is honored and staff permissions apply.
+  const publicActions=['submitPaymentSlip','trackOrder','displayGet'];
+  const publicCustomerOrder=action==='saveOrder'&&!p.sessionToken;
   let session=null;
-  if (!(action==='bootstrap' && p.public===true) && !publicActions.includes(action)) {
+  if (!(action==='bootstrap' && p.public===true) && !publicActions.includes(action) && !publicCustomerOrder) {
     session=authSession_(p.sessionToken);
     authorizeAction_(action,session,p);
   }
@@ -156,7 +159,7 @@ function route_(action,p) {
   if (action==='saveTableQRs') return saveTableQRs_(p);
   if (action==='deleteTableQR') return deleteTableQR_(p);
   if (action==='renameTableQR') return renameTableQR_(p);
-  if (action==='saveOrder') { if(!session) p.hold=false; return saveOrder_(p); }
+  if (action==='saveOrder') { if(p.hold===true&&!session) throw new Error('การพักบิลต้องเข้าสู่ระบบพนักงาน กรุณาเข้าสู่ระบบใหม่'); return saveOrder_(p); }
   if (action==='displayUpdate') return displayUpdate_(p,session);
   if (action==='displayGet') return displayGet_(p);
   if (action==='cancelOrder') return cancelOrder_(p);
