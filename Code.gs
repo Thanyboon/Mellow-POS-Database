@@ -12,7 +12,7 @@ function authorizeDriveAccess() {
 }
 
 const CFG = {
-  VERSION: '3.6.0',
+  VERSION: '3.12.0',
   SHEETS: ['Settings','Branches','Staff','Products','Orders','OrderItems','Payments','Logs','OptionSets','CostRecipes','TableQRs','ProductCategories']
 };
 
@@ -211,6 +211,25 @@ function resetOwnerPin(newPin) {
   const salt=Utilities.getUuid()+Utilities.getUuid();
   update_('Staff',staff.id,{pin:'',pinSalt:salt,pinHash:pinHash_(newPin,salt)});
   return 'ตั้ง PIN เจ้าของร้านใหม่เรียบร้อยแล้ว สามารถกลับไปเข้าสู่ระบบได้';
+}
+
+/**
+ * กู้คืน PIN พนักงานทุกบัญชีที่เปิดใช้งาน
+ * วิธีใช้: Run resetAllStaffPinsOnce() แล้วดูผลลัพธ์ใน Execution log
+ * ระบบสร้าง PIN ชั่วคราวแยกคนละชุด ไม่ใช้ PIN เดียวกันทั้งร้าน
+ * หลังจด PIN ให้ลบฟังก์ชันนี้ออกจากโปรเจกต์ทันที
+ */
+function resetAllStaffPinsOnce() {
+  const active=rows_('Staff').filter(x=>x.active!==false);
+  if(!active.length) throw new Error('ไม่พบบัญชีพนักงานที่เปิดใช้งาน');
+  const results=[];
+  active.forEach(staff=>{
+    const pin=String(Math.floor(100000+Math.random()*900000));
+    const salt=Utilities.getUuid()+Utilities.getUuid();
+    update_('Staff',staff.id,{pin:'',pinSalt:salt,pinHash:pinHash_(pin,salt)});
+    results.push({name:String(staff.name||''),role:String(staff.role||'cashier'),branchId:String(staff.branchId||'BR001'),temporaryPIN:pin});
+  });
+  return JSON.stringify({message:'ตั้ง PIN ชั่วคราวใหม่แล้ว ให้ส่ง PIN ให้เจ้าของบัญชีแต่ละคนเป็นการส่วนตัว',accounts:results},null,2);
 }
 
 function login_(p) {
